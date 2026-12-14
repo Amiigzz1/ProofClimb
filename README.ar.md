@@ -120,4 +120,4 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 لو لقيت علاقة فاتت الأداة، ابعت [مثال صغير ببيانات افتراضية](CONTRIBUTING.md) يوضّح النتيجة المتوقعة والفعلية وحالة تانية للمقارنة. احتفظ ببيانات مشروعك الحقيقية عندك.
 
-المشروع مستوحى من طريقة مراجعة التصميم في [design-hillclimb](https://github.com/amElnagdy/design-hillclimb). راجع [إشعارات الحقوق](THIRD_PARTY_NOTICES.md).
+ProofClimb متاح بترخيص [MIT](LICENSE). المشروع مستوحى من طريقة مراجعة التصميم في [design-hillclimb](https://github.com/amElnagdy/design-hillclimb). راجع [إشعارات الحقوق](THIRD_PARTY_NOTICES.md).

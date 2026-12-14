@@ -56,6 +56,15 @@ test('find interleaves definition, test, use and doc leads, hashing raw bytes wi
   assert.equal(report('find', root, 'decide').incomplete, false)
 })
 
+test('search ignores a nested junction and still reports the neighboring regular file', t => {
+  const root = fixture(t, { 'src/control.js': 'lookup()' })
+  const other = fixture(t, { 'report.js': 'lookup()' })
+  symlinkSync(other, join(root, 'src', 'elsewhere'), 'junction')
+  const result = report('find', root, 'lookup')
+  assert.deepEqual(result.matches.map(r => r.file), ['src/control.js'])
+  assert.equal(result.skipped.links, 1)
+})
+
 test('JS and TS links stay local, follow barrels and cycles, and avoid executing code', t => {
   const root = fixture(t, {
     'src/rule.ts': "import './db'; export const check = true",

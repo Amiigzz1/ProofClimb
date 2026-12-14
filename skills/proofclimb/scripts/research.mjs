@@ -28,7 +28,14 @@ function scan(root, visit, warn) {
   for (const dir of queue) {
     const entries = []
     try {
-      const handle = opendirSync(join(root, dir))
+      // Recheck before traversal. Windows junctions can look like ordinary directories.
+      const folder = join(root, dir)
+      if (!lstatSync(folder).isDirectory()) {
+        if (!dir) throw new Error('Invalid project root')
+        skipped.links++
+        continue
+      }
+      const handle = opendirSync(folder)
       try {
         let entry
         while (remaining && (entry = handle.readSync())) {

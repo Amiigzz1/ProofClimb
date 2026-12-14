@@ -113,6 +113,8 @@ Evidence is only as good as its coverage. Passing a suite does not prove every p
 
 Run `node --test` to run the suite. If you find a relationship the tool missed, [share a small synthetic example](CONTRIBUTING.md) with the expected result, the surprising result and a control. Keep real project evidence private.
 
-## Credits
+## License and credits
+
+ProofClimb is available under the [MIT License](LICENSE).
 
 The design review loop in [design-hillclimb](https://github.com/amElnagdy/design-hillclimb) inspired ProofClimb. See [third-party notices](THIRD_PARTY_NOTICES.md).

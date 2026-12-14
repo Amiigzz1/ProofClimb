@@ -87,7 +87,14 @@ export function discover(root) {
   for (const dir of queue) {
     const entries = []
     try {
-      const handle = opendirSync(join(root, dir))
+      // Some Node versions report Windows junctions as directories in Dirent.
+      const folder = join(root, dir)
+      if (!lstatSync(folder).isDirectory()) {
+        if (!dir) throw new Error('Invalid project root')
+        result.skipped.links++
+        continue
+      }
+      const handle = opendirSync(folder)
       try {
         let entry
         while (remaining > 0 && (entry = handle.readSync())) {
