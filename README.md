@@ -71,6 +71,16 @@ This offline walkthrough creates a disposable library application. It simulates 
 | Continue approved work | [Fleet](skills/proofclimb/references/fleet.md) runs pinned local programs on copies, across bounded invocations. [Mission backup](skills/proofclimb/references/mission.md) carries progress to a matching checkout. | Programs have local OS privileges. Inspect code first. Use trusted isolated fixtures. No service starts on installation. |
 | Reuse a decision or a correction | [Journal](skills/proofclimb/references/journal.md) proposes lessons, checks drift and transfers reviewed summaries. | Decisions need explicit authority and fresh evidence. |
 
+### Which readers could still be wrong?
+
+Run `node examples/spec/demo.mjs` for a transfer that changes future reminders and protects historical receipts. To inspect only the rules, run `node skills/proofclimb/scripts/hc.mjs spec examples/spec/contract.json`. The contract declares two changes and four invariants. Try removing a rule in a private copy and inspect the resulting gap.
+
+1. [Lens](skills/proofclimb/references/lens.md) follows static reader paths with source lines. Page within a byte budget or open an offline English or Arabic map. Follow separate data consumers too.
+2. [Spec](skills/proofclimb/references/spec.md) maps the allowed changes, decisions, baseline and controls to the live mission. A mapped proposal still needs evidence.
+3. [Dispatch](skills/proofclimb/references/dispatch.md) previews blockers, critical paths and conflicting assignments. Reviewing a forecast never starts work.
+4. [Recall](skills/proofclimb/references/recall.md) retrieves current reviewed lessons with source links, match reasons and exclusions.
+5. [Compare](skills/proofclimb/references/compare.md) separates cases, missing observations and paired outcomes in supplied custom metrics. This command runs offline. It does not execute an evaluator or call a model.
+
 To reproduce a scale experiment, run `node examples/atlas/scale.mjs`. For larger profiles, set `--files N` up to 100000 and allow additional local storage and time. See the [limits](skills/proofclimb/references/atlas.md#coverage-and-budgets).
 
 ## How it works

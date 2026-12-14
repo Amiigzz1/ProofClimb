@@ -1,11 +1,43 @@
 ---
 name: proofclimb
-description: Map a codebase and its data relationships, test business rules, plan changes and resume approved work with verified task results. Use for system analysis, new software, roles and permissions, root-cause fixes, regression tests, independent reviews and coordinated execution across sessions. افهم المشروع من جذوره، أثبت السلوك، خطط ونفّذ بعد الموافقة وكمّل من آخر نقطة بالدليل. Keep isolated edits light.
+description: Use when tracing code, testing business rules or resuming approved changes. افهم المشروع واختبر التعديل. Skip routine copy edits.
+license: MIT
+metadata:
+  author: ProofClimb contributors
+  tags: [engineering, code-analysis, regression-testing, planning]
 ---
 
 # ProofClimb
 
-Own the implementation and the verification. Let reproducible observations and independent reviewers decide what improves. Describe the actual limits of the evidence in the user's language.
+## Purpose
+
+Deliver a software change or explain its effects with reproducible evidence. Trace how the same entity is interpreted by different readers, agree on intended differences and verify the final state. Match the user's language and requested depth.
+
+## Prerequisites
+
+Use Node.js 20+ for the CLI. Python syntax trees and disposable SQLite models need Python 3.9+ with SQLite. A trusted TypeScript compiler outside the checkout enables structural JS/TS analysis. Inspect source and run native tests directly if a helper is unavailable. Keep all private run files and generated evidence outside the checkout.
+
+## Examples
+
+From the skill folder, replace ROOT with the project and STORE with a private index location. Use real project-relative file names. The first command writes an index, the next two only read.
+
+```sh
+node scripts/hc.mjs atlas build ROOT STORE
+node scripts/hc.mjs lens ROOT STORE src/transfer.py --bytes 32768
+node scripts/hc.mjs links ROOT src/transfer.py branch_id
+```
+
+## Available Scripts
+
+Use the command after `node scripts/hc.mjs`. Each link opens the corresponding guide.
+
+| Stage | Entry point and guide | When to use it |
+| --- | --- | --- |
+| Bound a large result | [scripts/lens.mjs](references/lens.md) via `lens ROOT STORE FILE` | Follow one shortest path per reader. Page with the returned cursor. Use `--html-ar` or `--html` for a local interactive map. |
+| Design a change | [scripts/spec.mjs](references/spec.md) via `spec CONTRACT.json [ROOT RUN]` | Separate existing behavior, approved changes, removals and invariants. Attach each rule to a task, affected readers and a current check. |
+| Resume and coordinate | [scripts/dispatch.mjs](references/dispatch.md) via `dispatch ROOT RUN` | Check the actual checkpoint, blocking prerequisites, critical path and conflicting assignments. A forecast grants no authority. |
+| Recover lessons | [scripts/recall.mjs](references/recall.md) via `recall ROOT STORE CONTEXT QUERY` | Retrieve current reviewed lessons within an output budget. Follow evidence pointers before applying a lesson. |
+| Measure improvements | [scripts/compare.mjs](references/compare.md) via `compare METRICS.json` | Compare matched attempts separately by case. Keep static quality, external metrics and observed agent execution distinct. |
 
 ## Pick the job
 
@@ -20,6 +52,12 @@ Own the implementation and the verification. Let reproducible observations and i
 2. Trace a concrete input from the symptom through the real decision, writes and consumers, back to the observable result. Use [find and impact](references/research.md) to locate leads. Inspect source at the cited paths and symbols. Check alternate entry points and a neighboring case. Test a competing explanation at the first place the two predict different results.
 3. For every consequential claim, identify the scenario, revision, expected and observed outcomes, deciding layer and reproducible evidence. Separate observed facts, inferences and unknowns. Use [the claim ledger](references/trace.md) when results span layers. A source branch can explain an outcome without proving that path ran. If key evidence is missing, investigate before editing the dependent behavior.
 4. Freeze **goals** (intended differences), **guards** (behavior that must stay true), environment, exclusions, pre-existing failures and a way to restore just your edits. Use [engineering checks](references/engineering.md) for interfaces, state, jobs, refactors, performance and projects without tests. For roles, permissions or membership changes use [the policy guide](references/permissions.md). For design or independent judging read [the council guide](references/judging.md).
+
+## Define a change before committing to it
+
+When a term is ambiguous, collect examples where its meanings disagree. Write a short glossary and record the selected interpretation, its authority, the rejected alternative and a counterexample. Ask only the earliest question that would change a decision. Keep unrelated work moving. A user's description of today's behavior is a starting hypothesis.
+
+For changes crossing several consumers, map each requirement to a failure, a control, a task and a fresh observation using `spec`. Mark a rename explicitly in the decision record. Compare the old and new requirements by stable identity. Keep the digest with the approved mission. Run the same comparison again after implementation. Distinguish a reader you identified from a reader you exercised.
 
 ## Check what the investigation could have missed
 
@@ -67,6 +105,20 @@ For a small change, a reproducer, one edit and a control can suffice. For conseq
 - **Decide.** For repeated, cross-layer or high-impact work use [the local decision runner](references/runner.md) when Node is available. Otherwise apply the same rules to the evidence directly. A missing, flaky, mismatched or inconclusive required check means **pending**. Recover evidence on the same revision. Never charge a loss for pending. Reject a confirmed regression or failed required goal. Require a demonstrated improvement over the last kept version. Apply every agreed independent review gate. Never average away a failed requirement or relax checks to win.
 - **Act.** Keep a winner locally. On rejection, isolate the failed candidate or restore only its verified edits and rerun affected controls. Do not claim rollback based on a recommendation or script verdict. If unsafe to restore, preserve the work and report the conflict. Use failure evidence to change the next hypothesis. Follow [recovery](references/recovery.md) for mixed changes, incomplete runs and budget limits.
 - **Stop.** Stop once the agreed target and final checks pass. Default to at most four candidate rounds for open-ended climbs. Pause after two consecutive losses or exhaustion of the agreed budget. Explain what failed and what a further experiment would distinguish. Respect explicit task limits.
+
+## Verify the method when evaluating a skill
+
+Freeze cases, expected observations, independent grading criteria and a counterexample before running alternatives. Reuse the same model, task version, starting files, permissions and budgets. Keep a no-guidance control. Compare each task with the specialist for that task. Describe what was actually loaded, which tools ran and how failures or missing data were handled. Report tied scores and likely ceiling effects. Never rank a product using just its instructions.
+
+## Limitations
+
+A static path may miss disconnected consumers. A model cannot certify deployed behavior. A reviewer ID cannot authenticate a person. A scheduled wave can still be paused or blocked. Scripts run with the host's permissions. Review all executable inputs and keep untrusted programs out of the runner.
+
+## Troubleshooting
+
+- **Stale graph or invalid cursor.** Rebuild with the same index options, start at the first page and recheck the affected readers.
+- **A task looks finished but lacks current evidence.** Inspect `mission audit` and the live files. Rerun only the invalidated checks and their dependent verification. Keep previous results as history.
+- **A plan cannot advance.** Run `dispatch` to identify a missing decision, conflicting write, inactive approval or interrupted checkpoint. Resolve the cause before resuming. Preserve unrelated edits.
 
 ## Finish on the actual kept state
 

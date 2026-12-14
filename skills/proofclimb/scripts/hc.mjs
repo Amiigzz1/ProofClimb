@@ -19,6 +19,11 @@ const usage = [
   'Survey    survey ROOT NEW_DIR FILE OBJECTIVE [FIELD...] | rules RUN [FIELD...]',
   'Mission   mission help | mission new ROOT NEW_DIR FILE OBJECTIVE [--ar] | mission resume ROOT [RUN]',
   'Index     atlas build|status ROOT STORE | atlas impact|show ROOT STORE FILE | atlas find ROOT STORE TERM',
+  'Inspect   lens ROOT STORE FILE [--depth N] [--limit N] [--bytes N] [--cursor TOKEN] [--html|--html-ar]',
+  'Specify   spec CONTRACT.json [ROOT RUN]',
+  'Schedule  dispatch ROOT RUN [--parallel N] [--task ID] [--link ID OTHER]... [--ar]',
+  'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
+  'Compare   compare METRICS.json (paired custom measurements only)',
   'Database  schema ROOT FILE... (review SQL declarations and Laravel migrations in order)',
   'Model     behavior schema FIXTURE.json | behavior run FIXTURE.json CANDIDATE.json | behavior generate FIXTURE.json CANDIDATE.json NEW.test.mjs',
   'History   journal add|recall|review|suggest|export|inspect|import ROOT STORE CONTEXT ...',
@@ -264,6 +269,18 @@ async function overview(root,dir,flag) {
 const [command, ...args] = process.argv.slice(2)
 try {
   if (!command || ['help', '--help', '-h'].includes(command)) console.log(usage)
+  else if (command === 'lens') {
+    const { lens } = await import('./lens.mjs')
+    const result = lens(...args)
+    console.log(typeof result === 'string' ? result : JSON.stringify(result))
+  }
+  else if (command === 'spec') {
+    const { spec } = await import('./spec.mjs')
+    need(args.length === 1 || args.length === 3, usage)
+    const result = spec(...args)
+    console.log(JSON.stringify(result, null, 2))
+    if (result.decision === 'review') process.exitCode = 2
+  }
   else if (command === 'mission') {
     const { mission, usage: instructions } = await import('./mission.mjs')
     const [action, root, runDir, file, objective, flag] = args
@@ -292,7 +309,7 @@ try {
   } else {
     const search = ['find', 'impact'].includes(command)
     const team = ['team','adapt'].includes(command)
-    need(search || team || ['schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
+    need(search || team || ['dispatch','recall','compare','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
     const target = join(dir, (search ? 'research' : team ? 'team' : command) + '.mjs')
     const child = spawnSync(process.execPath, [target, ...(search || team ? [command] : []), ...args], { stdio: 'inherit', windowsHide:true })
     if (child.error) throw child.error

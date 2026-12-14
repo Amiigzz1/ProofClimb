@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "baseline": [
+    { "id": "routing", "value": "East", "source": "Fixture A, first reminder after move" },
+    { "id": "receipt", "value": "East", "source": "Fixture A, issued receipt" },
+    { "id": "export", "value": "East", "source": "Fixture A, delayed export" },
+    { "id": "rejection", "value": "East", "source": "Fixture B, read after rejected move" },
+    { "id": "retry", "value": 1, "source": "Fixture A, replay of event one for loan seven" },
+    { "id": "next", "value": 1, "source": "Fixture A, count after two distinct events for loan seven" }
+  ],
+  "decisions": [
+    {
+      "id": "future",
+      "question": "Which branch owns reminders after a transfer?",
+      "choice": "Use current membership at send time.",
+      "authority": "Synthetic library decision 1"
+    },
+    {
+      "id": "delivery",
+      "after": ["future"],
+      "question": "Which deliveries are duplicates?",
+      "choice": "Count each loan and event pair once.",
+      "authority": "Synthetic library decision 2"
+    }
+  ],
+  "rules": [
+    {
+      "id": "routing", "actor": "worker", "when": "move East to West then notify", "subject": "reminder.branch",
+      "effect": "changed", "expect": "West", "policy": "future",
+      "impact": ["member.mjs", "worker.mjs"], "controls": ["receipt", "export", "rejection"],
+      "owner": "deliver", "verify": "handoff", "check": "destination", "layer": "execution"
+    },
+    {
+      "id": "receipt", "actor": "clerk", "when": "move East to West then print", "subject": "receipt.issuedBranch",
+      "effect": "retained", "expect": "East", "policy": null, "area": "historical-data",
+      "impact": ["member.mjs", "receipt.mjs"],
+      "owner": "deliver", "verify": "handoff", "check": "issued", "layer": "execution"
+    },
+    {
+      "id": "export", "actor": "reporter", "when": "export the day after the move", "subject": "export.issuedBranch",
+      "effect": "retained", "expect": "East", "policy": null, "area": "jobs",
+      "impact": ["member.mjs", "export.mjs"],
+      "owner": "deliver", "verify": "handoff", "check": "delayed", "layer": "execution"
+    },
+    {
+      "id": "rejection", "actor": "clerk", "when": "reject a move to an unknown branch", "subject": "member.currentBranch",
+      "effect": "retained", "expect": "East", "policy": null, "area": "recovery",
+      "impact": ["member.mjs"],
+      "owner": "deliver", "verify": "handoff", "check": "unchanged", "layer": "state"
+    },
+    {
+      "id": "retry", "actor": "worker", "when": "send event one twice for loan seven", "subject": "deliveries.count",
+      "effect": "retained", "expect": 1, "policy": null, "area": "jobs",
+      "impact": ["worker.mjs"],
+      "owner": "deliver", "verify": "handoff", "check": "once", "layer": "state"
+    },
+    {
+      "id": "next", "actor": "worker", "when": "send a second distinct event for loan seven", "subject": "deliveries.count",
+      "effect": "changed", "expect": 2, "policy": "delivery", "controls": ["retry"],
+      "impact": ["worker.mjs"],
+      "owner": "deliver", "verify": "handoff", "check": "separate", "layer": "state"
+    }
+  ]
+}
