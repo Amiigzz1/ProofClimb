@@ -1,2 +1,118 @@
-# ProofClimb
-A Codex skill that traces bugs across a codebase, reproduces them, and rejects fixes that break existing behavior. Try the offline demo with Node.js.
+![ProofClimb. The fix worked. What else changed? A Codex skill for catching regressions.](docs/proofclimb.svg)
+
+[العربية](README.ar.md) · [Try the demo](#try-it-offline) · [Install](#install-for-codex) · [How it works](#how-it-works) · [Contribute](CONTRIBUTING.md)
+
+**ProofClimb helps Codex trace a bug through an existing codebase, reproduce it, and catch fixes that break something else.** You can run the demo without Codex.
+
+A reader switches library branches. Reminders should go to the new branch. The original receipt must stay with the old one. Two patches fix delivery. Only one preserves the receipt.
+
+## Try it offline
+
+Clone once with Git or [download the source](https://github.com/Amiigzz1/ProofClimb/archive/refs/heads/main.zip). Run the demo with Node.js 20 or newer. It needs no package install, model account or API key.
+
+```sh
+git clone https://github.com/Amiigzz1/ProofClimb.git
+cd ProofClimb
+node demo.mjs
+```
+
+| What the demo actually runs | Reminder destination | Historical receipt | Decision |
+| --- | --- | --- | --- |
+| Original code | Old branch | Intact | Baseline |
+| Change both fields | New branch | Rewritten | Reject and restore |
+| Change only the reminder | New branch | Intact | Keep |
+
+Open the local file URL printed at the end. Follow `loan.desk_id` in **Relationships**, inspect before and after in **Evidence**, then open **History** to see why the first patch failed.
+
+![Recorded dashboard walkthrough showing the data graph, tasks, observed checks, rejected patch and accepted patch](docs/walkthrough.gif)
+
+The [demo](examples/study/demo.mjs) runs real JavaScript in a disposable fixture with predefined patches. It verifies restoration, tests event sequences and injects two deliberate faults. It writes a temporary HTML file by default. Use `node demo.mjs --ar` for Arabic or `node demo.mjs --out ../review.html` to save a new file. The demo leaves your project alone.
+
+## Install for Codex
+
+From the cloned repository, run this once.
+
+```sh
+node install.mjs
+```
+
+The installer copies only [the skill](skills/proofclimb) to `$CODEX_HOME/skills/proofclimb` or `~/.codex/skills/proofclimb`. It stops if the destination exists. If you used Hillclimb, keep your old logs and move the old `hillclimb` skill folder outside the skills directory after comparing local changes. Existing benchmark files still work. The separate design skill can stay installed.
+
+Start a fresh Codex session in your project and try a review first.
+
+> $proofclimb Our CSV export disagrees with the preview after a transfer. Trace both paths, find any scheduled readers, reproduce the difference on synthetic data and show the evidence. Stop before editing.
+
+When the intended rule is clear, ask for a change.
+
+> $proofclimb Fix reminders after a branch transfer. Keep the original receipt and send exactly one notification. Compare the old and new behavior, verify recovery and show any checks you couldn't run.
+
+## How it works
+
+1. **Trace the decision.** Follow the input, writer and readers. Find consumers such as a scheduled report that never imports the writer.
+2. **Record the baseline.** Reproduce the issue, identify the intended change and declare the behavior that must survive.
+3. **Test a candidate.** Compare implementations on the same sequence of events. Reduce failing cases and check whether the tests detect deliberately faulty variants.
+4. **Keep, reject or wait.** A confirmed regression rejects a fix. Missing evidence leaves it pending. The agent verifies recovery on the actual files before another attempt.
+
+| Try a different failure | What to watch |
+| --- | --- |
+| `node examples/permissions/demo.mjs` | Hiding a button leaves the business rule unchanged. |
+| `node examples/investigation/demo.mjs` | A “Saved” message appears even though reopening the file gives the old title. |
+| `node examples/relationships/demo.mjs` | One missing observation leaves 17 of 18 cases verified. |
+| `node examples/runtime/demo.mjs` | An unexpected background notification reopens the investigation. |
+
+## Investigate before editing
+
+From the repository root, try a read-only [survey](skills/proofclimb/references/coordination.md) and an offline benchmark. Use a fresh private directory for the survey. The sample lab executes a trusted adapter from this repository.
+
+```sh
+node skills/proofclimb/scripts/hc.mjs survey examples/runtime ../review service.mjs "Trace writes and deferred effects"
+node skills/proofclimb/scripts/hc.mjs overview examples/runtime ../review > ../review/index.html
+node skills/proofclimb/scripts/hc.mjs lab examples/lab/passing.mjs
+node skills/proofclimb/scripts/hc.mjs benchmark > ../benchmark.json
+node skills/proofclimb/scripts/hc.mjs benchmark --against ../benchmark.json
+```
+
+Use `--ar` before redirection for an Arabic dashboard. Scores cover a fixed synthetic suite. The decision-location metric ranks the planted branch given specific field names. It cannot estimate how much of a real project has been understood.
+
+## Local tools
+
+The entry point is `node skills/proofclimb/scripts/hc.mjs help`. Explore the included publishing example from the repository root.
+
+```sh
+node skills/proofclimb/scripts/hc.mjs find examples/permissions policy
+node skills/proofclimb/scripts/hc.mjs outline . examples/permissions/site.mjs
+```
+
+| Tool | Use |
+| --- | --- |
+| [survey, team, rules, adapt](skills/proofclimb/references/coordination.md) | Draft tasks, dispatch briefs through the host, pin reviewers' evidence, surface conflicts and revisit affected work. |
+| [graph, runtime](skills/proofclimb/references/graph.md) | Locate decisions and compare predicted effects with observed calls in Node or SQLite. |
+| [lab](skills/proofclimb/references/lab.md), [assess](skills/proofclimb/references/assess.md) | Generate and shrink stateful scenarios, compare old and new behavior, test deliberate faults and require candidate evidence. |
+| [memory, benchmark](skills/proofclimb/references/coordination.md) | Keep opt-in local project notes with stale evidence checks. Measure the helpers on known fixtures. |
+| [overview, dashboard, history](skills/proofclimb/references/dashboard.md) | Explore a bilingual offline snapshot and replay the saved decision history. |
+| [map, tools](skills/proofclimb/references/workflow.md) | Locate manifests, local guidance, CI, likely test commands and conflicts between package managers. |
+| [find, impact](skills/proofclimb/references/research.md) | Search for literal text and trace potential JS/TS, Python and PHP consumers. Confirm dynamic paths separately. |
+| [links](skills/proofclimb/references/links.md) | Look for shared fields and potential readers and writers across files without direct imports. |
+| [coverage](skills/proofclimb/references/coverage.md) | Compare observers, phases and effects before redesign. Report gaps and separate simulations from execution. Protect the recorded outcomes unless an intended change is declared. |
+| [outline, plan](skills/proofclimb/references/plan.md) | Draft tasks from potential consumers and tests. Check dependencies, decisions, conflicting writes and stale evidence. |
+| [start, diff, ready](skills/proofclimb/references/workflow.md) | Fingerprint selected files and check a proposed edit against the recorded baseline, working copy and task prerequisites. |
+| [packet, trace](skills/proofclimb/references/trace.md) | Prepare a blank ledger for the current revision. Distinguish evidence from source, configuration, UI, execution, state and generated files. Keep incomplete or conflicting observations pending. |
+| [run](skills/proofclimb/references/runner.md) | Preview decisions, record rounds and replay evidence. Existing unscoped runs still support simple boolean checks. |
+| [report](skills/proofclimb/references/workflow.md) | Compare results per check, then flag unfinished tasks or unexpected scoped changes. Use `--html` or `--html-ar` for an offline, expandable report. |
+| [panel](skills/proofclimb/references/panel.md) | Prepare blind reviews and tally independent replies against a fixed rubric with a repeated baseline. |
+
+The helpers run locally. The host handles actual agent dispatch, authorized edits and recovery. A brief never counts as a completed review. The `lab` and `assess` commands execute supplied JavaScript with your permissions. Inspect adapters and imports first. Use disposable test environments. The subprocess has normal user privileges. The optional SQLite observer requires Python 3 with SQLite support.
+
+Evidence is only as good as its coverage. Passing a suite does not prove every path is safe. ProofClimb reports missing checks, unresolved requirements and any difference between a verdict and what was actually applied.
+
+### Guides
+
+[Engineering and migration checks](skills/proofclimb/references/engineering.md) · [Roles and permissions](skills/proofclimb/references/permissions.md) · [Design and independent review](skills/proofclimb/references/judging.md) · [Recovery and resuming](skills/proofclimb/references/recovery.md)
+
+## Help us find a missing case
+
+Run `node --test` to run the suite. If you find a relationship the tool missed, [share a small synthetic example](CONTRIBUTING.md) with the expected result, the surprising result and a control. Keep real project evidence private.
+
+## Credits
+
+The design review loop in [design-hillclimb](https://github.com/amElnagdy/design-hillclimb) inspired ProofClimb. See [third-party notices](THIRD_PARTY_NOTICES.md).

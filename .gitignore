@@ -1,0 +1,9 @@
+.proofclimb/
+.hillclimb/
+node_modules/
+coverage/
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

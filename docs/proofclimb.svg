@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 412" width="1280" height="412" role="img" aria-labelledby="name detail">
+  <title id="name">ProofClimb</title>
+  <desc id="detail">A Codex skill for verifying code changes. A rejected fix leaves the baseline intact. A second fix passes all three checks.</desc>
+  <defs>
+    <linearGradient id="ink" x2="1" y2=".45">
+      <stop stop-color="#091e20"/><stop offset="1" stop-color="#0c3730"/>
+    </linearGradient>
+    <pattern id="dot" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.25" fill="#88d3ac" opacity=".22"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/><stop stop-color="white" offset="1"/>
+    </linearGradient>
+    <mask id="screen"><rect x="470" width="790" height="412" fill="url(#fade)"/></mask>
+  </defs>
+  <rect width="1280" height="412" rx="24" fill="url(#ink)"/>
+  <rect width="1280" height="412" rx="24" mask="url(#screen)" fill="url(#dot)"/>
+  <g font-family="Segoe UI,Arial,Helvetica,sans-serif">
+    <g transform="translate(67 52) scale(2.25)" fill="#aaf4bb">
+      <path d="M0 12.7 3 9.7 8.6 15.3 20.5 3.4 23.5 6.4 8.6 21.3Z M1.5 19.3 4.5 16.3 7 18.8 4 21.8Z M12.8 21.3 19.5 14.6 23.5 21.3Z"/>
+    </g>
+    <text x="138" y="94" font-size="42" letter-spacing="-1.7" font-weight="700" fill="#f6fbf3">ProofClimb</text>
+    <text fill="#f6fbf3" font-weight="700" font-size="68" letter-spacing="-2.6">
+      <tspan x="65" y="199">The fix worked.</tspan>
+      <tspan x="65" y="276" fill="#baf8c5">What else changed?</tspan>
+    </text>
+    <text x="69" y="351" font-size="24" fill="#c0d9cf">A Codex skill for catching regressions.</text>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-width="6">
+    <path d="M792 207H1220" stroke="#4a736a" stroke-dasharray="3 12"/>
+    <path d="M792 207H867C905 207 911 103 970 103H1168" stroke="#aaf4bb"/>
+    <path d="M867 207C905 207 911 307 970 307H1055" stroke="#f5ae92"/>
+  </g>
+  <g fill="#0c312d" stroke-width="5">
+    <circle cx="792" cy="207" r="13" stroke="#e2f1e9"/>
+    <circle cx="1168" cy="103" r="26" stroke="#aaf4bb"/>
+    <circle cx="1055" cy="307" r="26" stroke="#f5ae92"/>
+  </g>
+  <path d="m1156 103 8 8 16-17" fill="none" stroke="#aaf4bb" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="m1047 299 16 16m-16 0 16-16" stroke="#f5ae92" stroke-width="5.5" stroke-linecap="round"/>
+  <g font-family="Consolas,monospace" font-weight="bold" font-size="21" letter-spacing=".7">
+    <text x="752" y="168" fill="#e2f1e9">BASE</text>
+    <text x="966" y="78" fill="#aaf4bb">02 · KEEP</text>
+    <text x="959" y="360" fill="#f5ae92">01 · REJECT</text>
+  </g>
+</svg>

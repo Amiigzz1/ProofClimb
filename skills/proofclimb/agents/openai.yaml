@@ -1,0 +1,4 @@
+interface:
+  display_name: "ProofClimb"
+  short_description: "Map behavior, test scenarios and verify changes"
+  default_prompt: "Use $proofclimb to trace the decision and affected data, reproduce the behavior, then plan and verify the requested change."

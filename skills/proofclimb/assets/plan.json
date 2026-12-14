@@ -1,0 +1,6 @@
+{
+  "objective": "Reserve publishing for editors while retaining existing draft workflows",
+  "budget": 4,
+  "goals": ["publish-control", "publish-decision"],
+  "guards": ["editor-publish", "site-scope", "draft-edit", "viewer-readonly"]
+}
