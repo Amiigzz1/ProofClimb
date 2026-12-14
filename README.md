@@ -46,6 +46,14 @@ When the intended rule is clear, ask for a change.
 
 > $proofclimb Fix reminders after a branch transfer. Keep the original receipt and send exactly one notification. Compare the old and new behavior, verify recovery and show any checks you couldn't run.
 
+## Approve once and pick up in another session
+
+> $proofclimb Plan the reminder fix in stages. Show me the tasks, dependencies, checks and recovery steps. Wait for my approval, then carry out the local work and save evidence as you go.
+
+After approval, Codex takes the first eligible task and moves to the next one as each result is recorded. A blocked branch can wait while independent work continues. In another chat on the same checkout, say **“$proofclimb resume the reminder fix.”** The skill looks up the private run, checks the selected files and evidence, and identifies the last checkpoint. Execution requires an active Codex session.
+
+The [mission guide](skills/proofclimb/references/mission.md) covers importing a survey, tracking a partial edit and recovering from changes. Keep the private run outside the project. Approval covers the agreed plan and local scope only. The offline dashboard shows the current task, dependencies, checks, outcomes and evidence paths.
+
 ## How it works
 
 1. **Trace the decision.** Follow the input, writer and readers. Find consumers such as a scheduled report that never imports the writer.
@@ -85,6 +93,7 @@ node skills/proofclimb/scripts/hc.mjs outline . examples/permissions/site.mjs
 
 | Tool | Use |
 | --- | --- |
+| [mission](skills/proofclimb/references/mission.md) | Plan in stages, record approval, schedule dependent tasks, save checkpoints and resume across conversations. |
 | [survey, team, rules, adapt](skills/proofclimb/references/coordination.md) | Draft tasks, dispatch briefs through the host, pin reviewers' evidence, surface conflicts and revisit affected work. |
 | [graph, runtime](skills/proofclimb/references/graph.md) | Locate decisions and compare predicted effects with observed calls in Node or SQLite. |
 | [lab](skills/proofclimb/references/lab.md), [assess](skills/proofclimb/references/assess.md) | Generate and shrink stateful scenarios, compare old and new behavior, test deliberate faults and require candidate evidence. |

@@ -17,6 +17,7 @@ const usage = [
   'Explore   map ROOT | tools ROOT | find ROOT LITERAL [--limit N] | impact ROOT FILE [--depth N]',
   'Connect   graph ROOT FILE [FIELD...] | runtime GRAPH_JSON EVENTS_JSON',
   'Survey    survey ROOT NEW_DIR FILE OBJECTIVE [FIELD...] | rules RUN [FIELD...]',
+  'Mission   mission help | mission new ROOT NEW_DIR FILE OBJECTIVE [--ar] | mission resume ROOT [RUN]',
   'Organize  team RUN [--brief ROLE | --pin findings|rulings] | adapt ROOT RUN [--tasks] | memory save|recall ROOT STORE CONTEXT',
   'Test      lab TRUSTED_ADAPTER.mjs [--seed N] [--runs N] [--steps N] [--replay FILE.json]',
   'Evaluate  assess ROOT RUN TRUSTED_ADAPTER.mjs',
@@ -72,7 +73,7 @@ async function survey(root,runDir,file,objective,...fields) {
   save(join(runDir,'adapt.json'),adapt(root,runDir))
   return {decision:'draft',revision:map.revision,files:current.files.length,ruleCandidates:map.rules.length,
     warnings:map.warnings,assignments:roles.missing,ready:plan(runDir).ready,
-    next:'Review the graph and leads. Dispatch read-only briefs through your host. Keep the proposal separate from an authorized change run.'}
+    next:'Review the graph and leads. For durable work use mission init ROOT RUN. Keep scoped experiments separate.'}
 }
 function start(root, runDir, ...files) {
   const { identity } = locations(root, runDir)
@@ -228,6 +229,18 @@ async function overview(root,dir,flag) {
   const { readDashboard,htmlDashboard } = await import('./dashboard.mjs')
   const { team,adapt } = await import('./team.mjs')
   const { rules } = await import('./rules.mjs')
+  if (lstatSync(join(dir, 'mission.json'), { throwIfNoEntry: false })) {
+    const { inspect } = await import('./mission.mjs')
+    const data = readDashboard(dir, { board: inspect(root, dir) })
+    // Survey snapshots can describe an older revision. Show the live board first.
+    delete data.adapt
+    if (data.graph) {
+      data.team = team(dir)
+      data.rules = rules(dir)
+      data.graph.rules = data.rules.rules
+    }
+    return htmlDashboard(data, flag === '--ar')
+  }
   const data = readDashboard(dir)
   data.board = plan(dir)
   data.team = team(dir)
@@ -244,6 +257,16 @@ async function overview(root,dir,flag) {
 const [command, ...args] = process.argv.slice(2)
 try {
   if (!command || ['help', '--help', '-h'].includes(command)) console.log(usage)
+  else if (command === 'mission') {
+    const { mission, usage: instructions } = await import('./mission.mjs')
+    const [action, root, runDir, file, objective, flag] = args
+    if (!action || ['help', '--help'].includes(action)) console.log(instructions)
+    else if (action === 'new') {
+      need(args.length === 5 || args.length === 6 && flag === '--ar', instructions)
+      await survey(root, runDir, file, objective)
+      console.log(JSON.stringify(mission('init', root, runDir, ...args.slice(5)), null, 2))
+    } else console.log(JSON.stringify(mission(...args), null, 2))
+  }
   else if (['start', 'diff', 'ready', 'outline', 'report', 'packet'].includes(command)) {
     const format = command === 'report' && args.length === 3 && ['--html', '--html-ar'].includes(args[2]) && args.pop()
     need(command === 'start' ? args.length >= 3 : args.length === (command === 'ready' ? 3 : 2), usage)

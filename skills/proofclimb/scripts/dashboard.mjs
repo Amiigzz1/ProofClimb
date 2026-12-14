@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { dashboardView } from './dashboard-view.mjs'
 
 const task = 'id kind state accept after writes reasons risk tools tests recovery'
+const missionTask = 'phase priority action check rollback observed checkpoint'.split(' ')
 const finding = 'id kind source target field location path type reason reasons task message state status title label summary file action claim reviewers values sources'
 const schema = {
   graph: ['focus revision incomplete warnings', { nodes: 'id kind label', edges: 'from to kind line', rules: 'id kind location fields status' }],
@@ -55,6 +56,19 @@ function select(data) {
     for (const [table, fields] of Object.entries(tables)) {
       if (source[table] !== undefined) item[table] = rows(source, table, fields)
     }
+    if (name === 'board' && typeof source.status === 'string') {
+      // Only the task's public summary and relative references belong on this snapshot.
+      Object.assign(item, pick(source, 'status objective active next revision changed sourceChecked'))
+      if (source.phases) item.phases = rows(source, 'phases', 'id title')
+      item.tasks?.forEach((task, i) => {
+        const row = source.tasks[i]
+        for (const key of missionTask) if (scalar(row[key])) task[key] = row[key]
+        if (Array.isArray(row.risks)) task.risks = row.risks.filter(v => typeof v === 'string')
+        if (Array.isArray(row.evidence))
+          task.evidence = row.evidence.filter(path => typeof path === 'string' && !/[\\:\x00-\x1f]/.test(path) &&
+            path.split('/').every(part => part && part !== '.' && part !== '..'))
+      })
+    }
     if (name === 'benchmark' && record(source.metrics)) {
       item.metrics = Object.fromEntries(Object.entries(source.metrics).filter(([, v]) => scalar(v)))
     }
@@ -73,10 +87,15 @@ function select(data) {
   return result
 }
 
-export function readDashboard(root) {
+export function readDashboard(root, overrides = {}) {
   if (!lstatSync(root).isDirectory()) throw new Error('Expected a regular directory')
   const data = {}
   for (const name of Object.keys(schema)) {
+    if (Object.hasOwn(overrides, name)) {
+      // A current projection replaces its display cache, even after an interrupted refresh.
+      data[name] = overrides[name]
+      continue
+    }
     const file = join(root, name + '.json')
     const stat = lstatSync(file, { throwIfNoEntry: false })
     if (!stat) continue

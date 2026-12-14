@@ -1,5 +1,7 @@
 # Plan work with dependencies
 
+For an approved plan that advances and resumes automatically, follow [durable missions](mission.md). The manual evidence and `--pin` instructions below apply only to standalone plans. For a mission use `mission status ROOT RUN` to check live source and evidence.
+
 Use a short checklist for a small change. Use this planner when a discovery can change the implementation, several people may edit the same files, or work will resume later. For a review-only request, plan discovery and report proposed changes separately.
 
 ## Start with observable outcomes

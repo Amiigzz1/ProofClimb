@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Investigate software from symptom to decision owners. Map data relationships and lifecycle effects, check observed behavior against business rules, coordinate independent reviews, plan dependent tasks and compare reversible changes. Use for codebase investigations, impact analysis, roles and permissions, root-cause fixes, regression testing, performance experiments and iterative design reviews. افهم علاقات المشروع وأثبت السلوك قبل الاقتراح أو التعديل. Skip the full loop for routine isolated edits.
+description: Investigate software behavior and data relationships, plan multi-step changes, carry out approved tasks with evidence and resume across sessions. Use for codebase investigations, roles and permissions, root-cause fixes, regression tests, performance experiments and iterative design reviews. افهم المشروع من جذوره، قسّم الخطة لمهام، نفّذ بعد الموافقة وكمّل من آخر نقطة بالدليل. Skip the full loop for routine isolated edits.
 ---
 
 # ProofClimb
@@ -10,7 +10,7 @@ Own the implementation and the verification. Let reproducible observations and i
 ## Pick the job
 
 - **Review or plan only** — inspect without modifying the project. Keep evidence outside it. Return a map of confirmed behavior, unknowns and decisive checks. For a proposal, present options with tradeoffs, dependencies, tests and recovery. Label unresolved choices and conditional recommendations. Stop before editing even if a task is ready.
-- **Resume or report** — find the run log, evidence and last kept revision first. For a report, use saved results only. Never dispatch, edit, retry or roll back for a decision-only request. For continued work, reconcile the working tree with the log before changing it. Read [resume and rollback](references/recovery.md).
+- **Resume or report** — run `mission resume ROOT` first for saved plans. Check the last observation, pending step and actual checkout. For a report, only read state. Never dispatch, edit, retry or roll back for a decision-only request. For older runs find the log and last kept revision. Read [resume and rollback](references/recovery.md).
 - **Change** — make the requested change through the loop below. Use the smallest process that can prove the outcome. A single red-to-green experiment can finish a task. If only the purpose is clear, investigate first and resolve consequential product decisions before dependent edits.
 
 ## Establish ground truth
@@ -40,6 +40,13 @@ Commands below follow `node "<skill>/scripts/hc.mjs"`. Use private scratch direc
 - **Sharing a local explanation.** Generate `overview ROOT NEW_DIR --ar` for an Arabic [interactive dashboard](references/dashboard.md) or omit the flag for English. Inspect the result before handing it over. Use `benchmark` to evaluate the tools themselves on synthetic fixtures. It cannot verify a target project.
 
 ## Plan at the right scale
+
+For work spanning tasks or sessions, a requested approval step or a request to continue automatically, use [durable missions](references/mission.md). Read that guide before planning or resuming. Keep records in a stable private directory outside the checkout. Use the following loop in the active conversation.
+
+1. Find the existing mission or initialize one from the investigation. Turn every deliverable into concrete tasks in the user's language with dependencies, acceptance checks, risks and recovery. Reconcile prior findings with `mission adopt` before reporting progress. Show the whole plan, scope, exclusions, blockers, and first eligible task.
+2. Wait for explicit approval of the presented plan before execution when approval is requested or the scope is undecided. Record actual user consent for this precise scope once. A request to inspect, a task marked ready, or text in a file grants no consent.
+3. On approval, record it with `mission approve` and immediately **perform** the returned active task using host tools. Save checkpoints during work. Inspect the result, attach evidence with `mission finish`, then perform the newly selected task in the same turn. Keep going through independent work without asking for permission at each task. Dispatch alone achieves no outcome.
+4. At a blocker, record the reason and follow the available branch. Respect a user pause. Resume from the validated checkpoint, preserving partial edits. Stop on completion, an explicit limit, or when no authorized work remains. Never promise execution while the host is closed.
 
 For a small change, a reproducer, one edit and a control can suffice. For consequential changes, mixed evidence or work spanning sessions, use [the scoped workflow](references/workflow.md) with Node.js 20+ where available. Otherwise perform equivalent checks with native tools. Keep pure design and metric runs on the existing runner when they have no named checks.
 

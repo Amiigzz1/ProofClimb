@@ -4,16 +4,19 @@ export function dashboardView() {
   const data = JSON.parse(document.querySelector('#snapshot').textContent)
   const { graph, report, board, team, adapt, runtime, history, memory, lab, benchmark } = data
   const nodes = graph?.nodes || [], edges = graph?.edges || [], rules = graph?.rules || []
-  const tasks = board?.tasks || report?.tasks, claims = report?.claims
+  const mission = !!board?.status
+  const tasks = board?.tasks || (mission ? [] : report?.tasks), claims = report?.claims
   const index = new Map(nodes.map(n => [n.id, n]))
   let ar = document.documentElement.lang === 'ar'
   const coverage = data.relationships
-  let active = graph ? 'map' : board || team || adapt ? 'work' : report || lab || benchmark || runtime || data.rules || coverage ? 'evidence' : history || memory ? 'history' : 'risks'
+  let active = mission ? 'work' : graph ? 'map' : board || team || adapt ? 'work' : report || lab || benchmark || runtime || data.rules || coverage ? 'evidence' : history || memory ? 'history' : 'risks'
   let focus = index.get('file:' + graph?.focus) ?? nodes[0]
-  let search = '', kind = '', resize, taskFilter = ''
+  let search = '', kind = '', resize, taskFilter = '', phaseFilter = ''
   const tr = (en, arabic) => ar ? arabic : en
   const names = {
-    done:'مكتملة', ready:'جاهزة', blocked:'متوقفة', assigned:'مسندة', waiting:'بانتظار الرد', reviewed:'تمت المراجعة',
+    done:'مكتملة', ready:'جاهزة', blocked:'متوقفة', assigned:'مسندة', waiting:'قيد الانتظار', reviewed:'تمت المراجعة',
+    awaiting_approval:'بانتظار الموافقة', running:'قيد التنفيذ', active:'قيد التنفيذ', paused:'متوقفة مؤقتًا', review:'تحتاج مراجعة',
+    stale:'تحتاج إعادة التحقق', handoff:'التسليم',
     architect:'المعمارية',data:'البيانات',logic:'منطق التطبيق',lifecycle:'دورة الحياة',dependency:'الاعتماديات',qa:'ضمان الجودة',
     reviewer:'المراجع',planner:'التخطيط',implementer:'التنفيذ',verifier:'التحقق المستقل',high:'عالية',medium:'متوسطة',low:'منخفضة',
     discover:'بحث', implement:'تنفيذ', verify:'تحقق', complete:'مكتمل', pending:'معلّق', covered:'تم التحقق', pass:'ناجح', fail:'فشل',
@@ -77,7 +80,8 @@ export function dashboardView() {
   }
   function badge(state) {
     const good = ['pass', 'done', 'reviewed', 'keep', 'complete', 'covered', 'killed']
-    const bad = ['pending', 'reject', 'blocked', 'fail', 'survived', 'invalid', 'conflict', 'failed', 'different', 'unverified']
+    const bad = ['pending', 'reject', 'blocked', 'fail', 'survived', 'invalid', 'conflict', 'failed', 'different', 'unverified',
+      'stale', 'review', 'paused', 'awaiting_approval']
     return h('span', 'badge ' + (good.includes(state) ? 'ok' : bad.includes(state) ? 'warn' : ''), name(state))
   }
   const labeled = (label, text) => text != null && text !== '' ? line('labeled', h('span', '', label), bdi(text)) : null
@@ -104,10 +108,12 @@ export function dashboardView() {
   const eventRow = r => row(sourceName(r), detail(r), (r.status || r.kind || r.state) && badge(r.status || r.kind || r.state))
   const alertGroups = () => [
     [tr('Verification', 'التحقق'), report?.reasons],
+    [tr('Tracked files changed', 'تغيّرت ملفات ضمن النطاق'), board?.changed],
     [tr('Missing observations', 'فحوص علاقات ناقصة'), coverage?.gaps?.map(g => join([g.transition,g.phase,g.actor,g.surface,g.reason]))],
     [tr('Unreviewed relationships', 'علاقات تحتاج مراجعة'), coverage?.outstanding],
     [tr('Unresolved decisions', 'قرارات مفتوحة'), coverage?.questions],
     [tr('Blocked tasks', 'مهام متوقفة'), tasks?.filter(t => t.state === 'blocked')],
+    [tr('Tasks to recheck', 'مهام تحتاج إعادة التحقق'), tasks?.filter(t => t.state === 'stale')],
     [tr('Conflicting reviews', 'مراجعات متعارضة'), team?.conflicts],
     [tr('Open questions', 'أسئلة مفتوحة'), team?.open],
     [tr('Unsubmitted reviews', 'مراجعات لم تُسلّم'), team?.required === false ? [] : team?.missing],
@@ -131,11 +137,11 @@ export function dashboardView() {
   const nodeLabel = n => String(n.label || n.id)
   const nodeIcon = n => h('span', 'type-icon ' + tone(n), icon(n.kind))
   const nodeTitle = n => line('node-title', bdi(nodeLabel(n)), h('small', '', name(n.kind)))
-  function options(values, prompt, selected, onChange) {
+  function options(values, prompt, selected, onChange, label = name) {
     const el = h('select')
     el.setAttribute('aria-label', prompt)
     for (const value of ['', ...values]) {
-      const op = h('option', '', value ? name(value) : prompt)
+      const op = h('option', '', value ? label(value) : prompt)
       op.value = value
       el.append(op)
     }
@@ -249,15 +255,25 @@ export function dashboardView() {
 
   function workPage() {
     const items = line('list')
+    const phases = new Set((tasks || []).map(t => t.phase).filter(Boolean))
+    const titles = new Map(board?.phases?.map(p => [p.id, p.title]))
+    const phaseName = p => titles.get(p) || name(p)
     function show() {
-      items.replaceChildren(list((tasks || []).filter(t => !taskFilter || t.state === taskFilter), t =>
+      const visible = (tasks || []).filter(t => (!taskFilter || t.state === taskFilter) && (!phaseFilter || t.phase === phaseFilter))
+      items.replaceChildren(list(visible, t =>
         h('details', '', h('summary', '', line('split', code(t.id), badge(t.state)), note(bdi(t.accept ?? t.kind))),
+          labeled(tr('Last checkpoint','آخر نقطة حفظ'), t.checkpoint), labeled(tr('Observed result','النتيجة المرصودة'), t.observed),
+          labeled(tr('Evidence files','ملفات الدليل'), join(t.evidence)),
+          labeled(tr('Phase','المرحلة'), t.phase && phaseName(t.phase)), labeled(tr('Priority','الأولوية'), t.priority),
           labeled(tr('Kind','النوع'), name(t.kind)), labeled(tr('Depends on','يعتمد على'), join(t.after)),
+          labeled(tr('Action','الإجراء'), t.action), labeled(tr('Check','طريقة التحقق'), t.check),
           labeled(tr('Writes','ملفات التعديل'), join(t.writes)), labeled(tr('Blockers','عوائق'), join(t.reasons)),
-          labeled(tr('Risk','المخاطر'), t.risk), labeled(tr('Recovery','الاستعادة'), t.recovery))))
+          labeled(tr('Risks','المخاطر'), join(t.risks) || t.risk), labeled(tr('Recovery','الاستعادة'), t.rollback || t.recovery))))
     }
     const filter = id(options(new Set((tasks || []).map(t => t.state).filter(Boolean)), tr('All tasks','كل المهام'), taskFilter,
       value => { taskFilter = value; show() }), 'task-filter')
+    const phase = phases.size > 0 && id(options(phases, tr('All phases','كل المراحل'), phaseFilter,
+      value => { phaseFilter = value; show() }, phaseName), 'phase-filter')
     show()
     const agents = team && list(team.agents, a => row(name(a.role || a.id), join([a.task, a.brief].filter(Boolean)), badge(a.state)))
     const estimates = adapt && list(adapt.priorities, p => h('details', '', h('summary', '', line('split', code(p.id), badge(p.risk))),
@@ -265,11 +281,29 @@ export function dashboardView() {
       labeled(tr('Estimated minutes','الوقت المتوقع بالدقائق'), p.estimatedMinutes),
       labeled(tr('Estimated tokens','عدد الرموز المتوقع'), p.estimatedTokens),
       labeled(tr('Cost units','وحدات التكلفة'), p.costUnits), labeled(tr('Recovery','الاستعادة'), p.recovery)))
-    return line('columns', tasks ? box(tr('Work plan','خطة العمل'), filter, items) : empty('board'),
-      team ? box(tr('Agent assignments','توزيع الأدوار'),
+    const plan = tasks ? box(tr('Work plan','خطة العمل'), phase ? line('inline', phase, filter) : filter, items) : empty('board')
+    const reviews = team && box(tr('Agent assignments','توزيع الأدوار'),
         team.required === false && team.missing?.length ? note(tr('Optional briefs awaiting evidence.','تكليفات اختيارية لم تصل أدلتها بعد.')) : null,
-        agents) : empty('team'),
-      adapt && box(tr('Risk & estimates', 'المخاطر والتقديرات'), labeled(tr('Affected tasks','المهام المتأثرة'), join(adapt.affected)), estimates))
+        agents)
+    const risks = adapt && box(tr('Risk & estimates', 'المخاطر والتقديرات'), labeled(tr('Affected tasks','المهام المتأثرة'), join(adapt.affected)), estimates)
+    if (!mission) return line('columns', plan, reviews || empty('team'), risks)
+    const current = tasks.find(t => t.id === board.active)
+    const progress = box(tr('Execution progress','تقدّم التنفيذ'),
+      board.sourceChecked === false && note(tr('Recheck project files before resuming.', 'راجع ملفات المشروع قبل الاستئناف.')),
+      labeled(tr('Tracked files changed','تغيّرت ملفات ضمن النطاق'), join(board.changed)),
+      labeled(tr('Current task','المهمة الحالية'), board.active ?? '—'),
+      labeled(tr('Last checkpoint','آخر نقطة حفظ'), current?.checkpoint),
+      labeled(tr('Next task','المهمة التالية'), board.next ?? '—'),
+      ...[...phases].map(p => {
+        const group = tasks.filter(t => t.phase === p)
+        const done = group.filter(t => t.state === 'done').length
+        const bar = h('progress')
+        bar.setAttribute('aria-label', phaseName(p))
+        bar.max = group.length
+        bar.value = done
+        return line('phase', line('split', bdi(phaseName(p)), code(pair(done, group.length))), bar)
+      }))
+    return line('columns mission', progress, plan, reviews, risks)
   }
   function evidencePage() {
     const results = []
@@ -350,11 +384,11 @@ export function dashboardView() {
       coverage && !claims?.length ? metric('evidence', tr('Observed cases','حالات مرصودة'), pair(coverage.covered,coverage.required)) :
         metric('evidence', tr('Checks passed','فحوص ناجحة'), pair(claims?.filter(c => c.after === true).length, claims?.length)),
       metric('risks', tr('Review items','نقاط للمراجعة'), alerts()))
-    const objective = report?.objective || team?.objective || graph?.focus || heading
+    const objective = board?.objective || report?.objective || team?.objective || graph?.focus || heading
     const page = tabs.find(([key]) => key === active)[2]
-    const revision = report?.keptRevision || graph?.revision
+    const revision = mission ? board.revision : report?.keptRevision || graph?.revision
     app.replaceChildren(header, line('shell',
-      line('top', line('split', h('h1', '', bdi(objective)), report?.decision ? badge(report.decision) :
+      line('top', line('split', h('h1', '', bdi(objective)), mission ? badge(board.status) : report?.decision ? badge(report.decision) :
         coverage?.decision === 'pending' && badge('pending')),
         (heading !== objective || revision) && line('inline', heading !== objective && note(heading), revision && code(String(revision).slice(0, 12)))), metrics, nav,
       page(), h('footer', '', note(tr('Included snapshots', 'الملفات المعروضة')), code(join(Object.keys(data))),

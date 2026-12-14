@@ -1,4 +1,4 @@
 interface:
   display_name: "ProofClimb"
-  short_description: "Map behavior, test scenarios and verify changes"
-  default_prompt: "Use $proofclimb to trace the decision and affected data, reproduce the behavior, then plan and verify the requested change."
+  short_description: "Plan, execute and resume verified software changes"
+  default_prompt: "Use $proofclimb to investigate the project, show a plan for approval, then work through each task with evidence and save progress for the next session."

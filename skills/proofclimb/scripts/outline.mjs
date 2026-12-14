@@ -3,6 +3,8 @@ import { inventory } from './tools.mjs'
 import { research } from './research.mjs'
 import { links } from './links.mjs'
 
+export const draftDecision = 'Replace this draft with the observed failure, desired result, exact write set and relevant controls.'
+
 function closest(file, workspaces) {
   const candidates = workspaces.filter(w => w.directory === '.' || file.startsWith(w.directory + '/'))
   const level = w => w.directory === '.' ? 0 : w.directory.split('/').length
@@ -42,7 +44,7 @@ export function outline(root, file, fields = []) {
   }
   tasks.push({ id: 'change', kind: 'implement', after, writes: [focus],
     accept: 'Implement the agreed behavior at the confirmed owner and preserve the control.',
-    decisions: ['Replace this draft with the observed failure, desired result, exact write set and relevant controls.'] })
+    decisions: [draftDecision] })
   tasks.push({ id: 'outcome', kind: 'verify', after: ['change'],
     accept: 'Repeat the baseline scenario and control. Inspect the final observable effect on the candidate revision.' })
   if (tests.length) {

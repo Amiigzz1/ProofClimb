@@ -5,6 +5,7 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { trace } from './trace.mjs'
+import { loadState, progress } from './progress.mjs'
 
 const label = s => typeof s === 'string' && s.trim() === s && s.length > 0
 const object = v => v && typeof v === 'object' && !Array.isArray(v)
@@ -36,12 +37,18 @@ export function read(root, name) {
 const json = (root, file) => JSON.parse(read(root, file).toString('utf8').replace(/^\uFEFF/, ''))
 
 function validate(t) {
-  fields(t, ['id', 'kind', 'accept', 'after', 'writes', 'decisions', 'evidence', 'trace', 'expires', 'basis'])
+  fields(t, ['id', 'kind', 'accept', 'after', 'writes', 'decisions', 'evidence', 'trace', 'expires', 'basis',
+    'phase', 'priority', 'action', 'check', 'rollback', 'risks'])
   need(validId(t.id), 'Invalid task ID')
   need(['discover', 'implement', 'verify'].includes(t.kind), 'Invalid kind for ' + t.id)
   need(label(t.accept) && /[\p{L}\p{N}]/u.test(t.accept) &&
     !/^(todo|tbd|done|fix|fixme|ok|works?|pass|n\/a)[.!?]*$/i.test(t.accept), 'Describe an observable outcome for ' + t.id)
-  for (const key of ['after', 'writes', 'decisions', 'evidence']) {
+  if (t.phase !== undefined) need(validId(t.phase), 'Invalid phase for ' + t.id)
+  if (t.priority !== undefined) need(Number.isSafeInteger(t.priority) && t.priority >= 0, 'Invalid priority for ' + t.id)
+  for (const key of ['action', 'check', 'rollback']) {
+    if (t[key] !== undefined) need(label(t[key]), 'Describe ' + key + ' for ' + t.id)
+  }
+  for (const key of ['after', 'writes', 'decisions', 'evidence', 'risks']) {
     const list = t[key]
     if (list !== undefined) need(Array.isArray(list) && list.every(label) && new Set(list).size === list.length,
       'List distinct strings in ' + t.id + '.' + key)
@@ -66,12 +73,27 @@ function validate(t) {
   }
 }
 
-function ordered(input) {
-  fields(input, ['tasks'])
+export function ordered(input) {
+  fields(input, ['tasks', 'objective', 'phases', 'inputs'])
+  if (input.objective !== undefined) need(label(input.objective), 'Describe the objective')
+  if (input.inputs !== undefined) {
+    need(Array.isArray(input.inputs), 'List project inputs')
+    input.inputs.forEach(pathParts)
+  }
+  const phases = new Set()
+  if (input.phases !== undefined) {
+    need(Array.isArray(input.phases) && input.phases.length, 'List named phases')
+    for (const phase of input.phases) {
+      fields(phase, ['id', 'title'])
+      need(validId(phase.id) && label(phase.title) && !phases.has(phase.id), 'Use distinct named phases')
+      phases.add(phase.id)
+    }
+  }
   need(Array.isArray(input.tasks) && input.tasks.length, 'List at least one task')
   const byId = new Map(), visiting = new Set(), sorted = new Map()
   for (const t of input.tasks) {
     validate(t)
+    if (phases.size && t.phase) need(phases.has(t.phase), 'Unknown phase ' + t.phase)
     need(!byId.has(t.id), 'Duplicate task ' + t.id)
     byId.set(t.id, t)
   }
@@ -120,6 +142,10 @@ export function plan(root, mode) {
   root = resolve(root)
   need(lstatSync(root).isDirectory(), 'Expected a run directory')
   const input = json(root, 'tasks.json')
+  if (lstatSync(join(root, 'mission.json'), { throwIfNoEntry: false })) {
+    need(mode !== '--pin', 'Mission prerequisites are pinned automatically at dispatch')
+    return progress(input, ordered(input), loadState(read(root, 'mission.json')), file => read(root, file))
+  }
   const tasks = [], completed = new Map(), groups = []
   const now = Date.now()
   for (const t of ordered(input)) {
@@ -156,10 +182,15 @@ export function plan(root, mode) {
 
 function markdown(report) {
   const lines = ['# Task plan', '', report.done.length + ' of ' + report.tasks.length + ' done.', '']
+  if (report.status) lines.push(report.objective, '', 'Saved evidence only. Check source with mission status ROOT RUN.',
+    report.status + ' · ' + (report.active ?? report.next ?? '—'), '')
   for (const t of report.tasks) {
     lines.push('- **' + t.id + '** (' + t.kind + ', ' + t.state + ') ' + t.accept)
     if (t.after.length) lines.push('  - After ' + t.after.join(', '))
     if (t.writes.length) lines.push('  - Writes ' + t.writes.join(', '))
+    if (t.check) lines.push('  - ' + t.action, '  - Check · ' + t.check, '  - Recovery · ' + t.rollback)
+    if (t.observed) lines.push('  - ' + t.observed, '  - ' + t.evidence.join(', '))
+    if (t.checkpoint) lines.push('  - ' + t.checkpoint)
     for (const reason of t.reasons) lines.push('  - ' + reason)
   }
   if (report.batches.length) lines.push('', '## Ready batches', '', ...report.batches.map(b => '- ' + b.join(', ')))
