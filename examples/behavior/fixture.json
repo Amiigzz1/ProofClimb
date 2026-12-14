@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "schema": [
+    "CREATE TABLE desks (id INTEGER PRIMARY KEY)",
+    "CREATE TABLE members (id INTEGER PRIMARY KEY, desk_id INTEGER NOT NULL REFERENCES desks(id) ON UPDATE CASCADE)",
+    "CREATE TABLE loans (id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL REFERENCES members(id), issued_at INTEGER NOT NULL REFERENCES desks(id))",
+    "CREATE TABLE moves (member_id INTEGER NOT NULL, previous INTEGER NOT NULL, current INTEGER NOT NULL, CHECK(previous <> current))",
+    "CREATE TABLE reminders (loan_id INTEGER NOT NULL REFERENCES loans(id), desk_id INTEGER NOT NULL REFERENCES desks(id))",
+    "CREATE UNIQUE INDEX one_per_loan ON reminders(loan_id)",
+    "CREATE VIEW routing AS SELECT loans.id AS loan_id, members.desk_id FROM loans JOIN members ON members.id = loans.member_id",
+    "CREATE TRIGGER after_move AFTER UPDATE OF desk_id ON members WHEN NEW.desk_id <> OLD.desk_id BEGIN INSERT INTO moves VALUES (NEW.id, OLD.desk_id, NEW.desk_id); END"
+  ],
+  "seed": [
+    "INSERT INTO desks VALUES (1), (2)",
+    "INSERT INTO members VALUES (3, 1), (4, 1)",
+    "INSERT INTO loans VALUES (10, 3, 1), (11, 4, 1)"
+  ],
+  "baseline": {
+    "move": ["UPDATE members SET desk_id = :desk WHERE id = :member"],
+    "send": ["INSERT INTO reminders SELECT id, issued_at FROM loans WHERE id = :loan"]
+  },
+  "scenarios": [
+    {
+      "id": "transfer_then_notify",
+      "steps": [
+        {"id": "transfer", "action": "move", "args": {"desk": 2, "member": 3}, "expect": "commit"},
+        {"id": "invalid", "action": "move", "args": {"desk": 99, "member": 3}},
+        {"id": "worker", "action": "send", "args": {"loan": 10}, "expect": "commit"}
+      ]
+    },
+    {
+      "id": "without_transfer",
+      "steps": [
+        {"id": "control", "action": "send", "args": {"loan": 11}, "expect": "commit"}
+      ]
+    }
+  ],
+  "rules": [
+    {"id": "keep_receipts", "policy": "preserve", "query": "SELECT id, issued_at FROM loans"},
+    {"id": "record_once", "policy": "require", "after": ["transfer", "invalid", "worker"], "authority": "history_v1", "query": "SELECT * FROM moves", "expect": [[3, 1, 2]]},
+    {"id": "current_desk", "policy": "require", "after": ["worker"], "authority": "routing_v2", "query": "SELECT * FROM reminders", "expect": [[10, 2]], "tables": ["reminders"]},
+    {"id": "control_desk", "policy": "preserve", "after": ["control"], "query": "SELECT * FROM reminders"}
+  ]
+}

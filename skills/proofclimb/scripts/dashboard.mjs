@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { dashboardView } from './dashboard-view.mjs'
 
 const task = 'id kind state accept after writes reasons risk tools tests recovery'
-const missionTask = 'phase priority action check rollback observed checkpoint'.split(' ')
+const missionTask = 'phase priority action check rollback observed checkpoint matched checksRequired historical'.split(' ')
 const finding = 'id kind source target field location path type reason reasons task message state status title label summary file action claim reviewers values sources'
 const schema = {
   graph: ['focus revision incomplete warnings', { nodes: 'id kind label', edges: 'from to kind line', rules: 'id kind location fields status' }],
@@ -64,6 +64,8 @@ function select(data) {
         const row = source.tasks[i]
         for (const key of missionTask) if (scalar(row[key])) task[key] = row[key]
         if (Array.isArray(row.risks)) task.risks = row.risks.filter(v => typeof v === 'string')
+        for (const k of ['layers','reviewers']) if (Array.isArray(row[k]))
+          task[k] = row[k].filter(v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,96}$/.test(v))
         if (Array.isArray(row.evidence))
           task.evidence = row.evidence.filter(path => typeof path === 'string' && !/[\\:\x00-\x1f]/.test(path) &&
             path.split('/').every(part => part && part !== '.' && part !== '..'))

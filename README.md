@@ -54,6 +54,25 @@ After approval, Codex takes the first eligible task and moves to the next one as
 
 The [mission guide](skills/proofclimb/references/mission.md) covers importing a survey, tracking a partial edit and recovering from changes. Keep the private run outside the project. Approval covers the agreed plan and local scope only. The offline dashboard shows the current task, dependencies, checks, outcomes and evidence paths.
 
+## Try two workers and an independent review
+
+```sh
+node examples/delivery/demo.mjs --en ../delivery.html
+```
+
+This offline walkthrough creates a disposable library application. It simulates a plan approval for the example, runs two independent changes in parallel, checks each in a fresh process and resumes for the final application test. Look at the selected files, author and reviewer reports, and three proposed lessons. Try [the scheduling and evidence guide](skills/proofclimb/references/fleet.md) to define your own checks.
+
+| Task | What to use | Boundary |
+| --- | --- | --- |
+| Find code affected by a change | [Atlas](skills/proofclimb/references/atlas.md) hashes files, reuses unchanged extracts and rebuilds links. | Python AST uses Python. JS/TS AST needs an explicitly trusted TypeScript compiler. Lexical and path-only results are labeled. |
+| Trace data relationships | [Schema](skills/proofclimb/references/schema.md) maps tables, keys, indexes and foreign key actions in selected SQL and Laravel migrations. | Inferred names and unsupported declarations need review. Confirm which migrations actually ran. |
+| Test rules, transactions and deferred effects | [Behavior](skills/proofclimb/references/behavior.md) inspects a disposable SQLite schema and generates regression tests. | Requires Python 3.9+ with SQLite. Verify the actual application separately. |
+| Track what was actually verified | [Mission audit and review](skills/proofclimb/references/fleet.md) compare expected values, evidence layers, scope, reviewers and index gaps. | An attached note and a machine-checked result are reported separately. |
+| Continue approved work | [Fleet](skills/proofclimb/references/fleet.md) runs pinned local programs on copies, across bounded invocations. [Mission backup](skills/proofclimb/references/mission.md) carries progress to a matching checkout. | Programs have local OS privileges. Inspect code first. Use trusted isolated fixtures. No service starts on installation. |
+| Reuse a decision or a correction | [Journal](skills/proofclimb/references/journal.md) proposes lessons, checks drift and transfers reviewed summaries. | Decisions need explicit authority and fresh evidence. |
+
+To reproduce a scale experiment, run `node examples/atlas/scale.mjs`. For larger profiles, set `--files N` up to 100000 and allow additional local storage and time. See the [limits](skills/proofclimb/references/atlas.md#coverage-and-budgets).
+
 ## How it works
 
 1. **Trace the decision.** Follow the input, writer and readers. Find consumers such as a scheduled report that never imports the writer.

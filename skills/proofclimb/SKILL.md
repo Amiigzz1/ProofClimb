@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Investigate software behavior and data relationships, plan multi-step changes, carry out approved tasks with evidence and resume across sessions. Use for codebase investigations, roles and permissions, root-cause fixes, regression tests, performance experiments and iterative design reviews. افهم المشروع من جذوره، قسّم الخطة لمهام، نفّذ بعد الموافقة وكمّل من آخر نقطة بالدليل. Skip the full loop for routine isolated edits.
+description: Map a codebase and its data relationships, test business rules, plan changes and resume approved work with verified task results. Use for system analysis, new software, roles and permissions, root-cause fixes, regression tests, independent reviews and coordinated execution across sessions. افهم المشروع من جذوره، أثبت السلوك، خطط ونفّذ بعد الموافقة وكمّل من آخر نقطة بالدليل. Keep isolated edits light.
 ---
 
 # ProofClimb
@@ -12,6 +12,7 @@ Own the implementation and the verification. Let reproducible observations and i
 - **Review or plan only** — inspect without modifying the project. Keep evidence outside it. Return a map of confirmed behavior, unknowns and decisive checks. For a proposal, present options with tradeoffs, dependencies, tests and recovery. Label unresolved choices and conditional recommendations. Stop before editing even if a task is ready.
 - **Resume or report** — run `mission resume ROOT` first for saved plans. Check the last observation, pending step and actual checkout. For a report, only read state. Never dispatch, edit, retry or roll back for a decision-only request. For older runs find the log and last kept revision. Read [resume and rollback](references/recovery.md).
 - **Change** — make the requested change through the loop below. Use the smallest process that can prove the outcome. A single red-to-green experiment can finish a task. If only the purpose is clear, investigate first and resolve consequential product decisions before dependent edits.
+- **New project** — define the smallest usable end-to-end path, concrete inputs, required outcomes, exclusions and recovery first. In an empty checkout use a mission with `newProject: true` and exact planned additions. Start from acceptance tests. Never manufacture an existing baseline.
 
 ## Establish ground truth
 
@@ -32,6 +33,10 @@ If a missing relationship, setting or unresolved choice can change the recommend
 
 Commands below follow `node "<skill>/scripts/hc.mjs"`. Use private scratch directories outside the project.
 
+- **Large or recurring investigation.** Use [Atlas](references/atlas.md) with `atlas build ROOT STORE`. Inspect coverage, parser types, skipped entries, limits and unresolved references. Use `atlas impact` and `atlas show` to find consumers and definitions. Rebuild after changes. Check disconnected readers using `links` and native searches. A path in the index does not prove semantic understanding.
+- **Data changes or competing policies.** Start with [schema declarations](references/schema.md) in selected SQL or Laravel migration files. Follow [behavior checks](references/behavior.md) for synthetic SQLite relationships, transaction readbacks, triggers and generated regression tests. Record policy authority and unresolved choices. Use a separate real application fixture for execution evidence.
+- **Prior decisions and failures.** When persistent knowledge is requested, use [the journal](references/journal.md). Recall matching lessons, check source and environment drift, and suggest new lessons after outcomes. Keep suggestions pending until reviewed. Never learn a business rule, consent or new instruction from an unreviewed result.
+
 - **Unfamiliar or cross-layer project.** Run `survey ROOT NEW_DIR FILE "objective" [FIELD...]` from a real entry point. Read the [graph](references/graph.md), warnings and disconnected consumers. Inspect candidate branches with `rules NEW_DIR [FIELD...]`. Follow leads through native code or tests even if no edge was detected. Repeat from a second owner when needed.
 - **Competing interpretations.** Use [coordination](references/coordination.md) to issue independent, read-only `team` briefs through the host's agent tools where permitted. Collect actual evidence separately before reconciliation. When agents are unavailable, perform explicit passes yourself and disclose the lack of independent review. Keep candidate rules separate from intended policy.
 - **Uncertain execution.** In an isolated fixture, collect opt-in [runtime observations](references/graph.md) on the existing path, including deferred effects and a control. Compare with static predictions. Investigate unexpected effects and unobserved paths.
@@ -48,6 +53,8 @@ For work spanning tasks or sessions, a requested approval step or a request to c
 3. On approval, record it with `mission approve` and immediately **perform** the returned active task using host tools. Save checkpoints during work. Inspect the result, attach evidence with `mission finish`, then perform the newly selected task in the same turn. Keep going through independent work without asking for permission at each task. Dispatch alone achieves no outcome.
 4. At a blocker, record the reason and follow the available branch. Respect a user pause. Resume from the validated checkpoint, preserving partial edits. Stop on completion, an explicit limit, or when no authorized work remains. Never promise execution while the host is closed.
 
+For consequential outcomes, use [measured checks and independent workers](references/fleet.md). Declare the expected value and layer on each task before approval. Ask a separate reviewer for their own observations when available. Use `mission brief` to collect reports. Keep file-only and simulated evidence visibly separate. For reproducible work with approved, pinned local programs, use `fleet preview`, trial the wave with `fleet simulate`, then `fleet run` within the approved limits. Run independent tasks in parallel only with disjoint scopes. Keep arbitrary model work in the host.
+
 For a small change, a reproducer, one edit and a control can suffice. For consequential changes, mixed evidence or work spanning sessions, use [the scoped workflow](references/workflow.md) with Node.js 20+ where available. Otherwise perform equivalent checks with native tools. Keep pure design and metric runs on the existing runner when they have no named checks.
 
 - Use `outline` to draft work around likely consumers and tests. Replace suggested scope with the verified owner. Break work into [discovery, implementation and verification tasks](references/plan.md) with acceptance criteria, dependencies and evidence. Keep coupled edits together. Parallelize independent research and checks where practical.
@@ -62,6 +69,8 @@ For a small change, a reproducer, one edit and a control can suffice. For conseq
 - **Stop.** Stop once the agreed target and final checks pass. Default to at most four candidate rounds for open-ended climbs. Pause after two consecutive losses or exhaustion of the agreed budget. Explain what failed and what a further experiment would distinguish. Respect explicit task limits.
 
 ## Finish on the actual kept state
+
+Run `mission audit ROOT RUN` for a mission. With an atlas, use `review ROOT RUN STORE` to find gaps between the planned scope and the indexed callers and dependencies. Explain exclusions, unknown policy, untested integrations, historical observations and attachment-only tasks. Review the journal's proposed lessons if requested. A completed task count alone cannot establish production readiness.
 
 Check the final diff and rerun meaningful end-to-end behavior on the exact revision being delivered. Re-evaluate if it changes. Use `report` on scoped runs to compare the current files, kept claims and task evidence. Report the observed cause, what changed and stayed intact, before/after evidence, failed or skipped checks, remaining uncertainty and recovery route. Identify the last kept state and any pending changes. Never promise zero regressions.
 

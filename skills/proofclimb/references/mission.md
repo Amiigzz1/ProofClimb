@@ -1,6 +1,6 @@
 # An approved plan that can resume
 
-Use a durable mission for a multi-stage project, a plan awaiting approval, or work that must continue in a new conversation. The active Codex session does the work. The local scheduler selects one task at a time and saves results. Closing a session pauses actual execution. It does not start a background service.
+Use a durable mission for a multi-stage project, a plan awaiting approval, or work that must continue in a new conversation. The active Codex session normally does the work. For declared result checks, new projects and parallel, pre-approved local programs see [measured tasks and workers](fleet.md). Closing a conversation stops host work. No background service starts automatically.
 
 Use Node.js 20+ with `node "<skill>/scripts/hc.mjs"` before each command below. `ROOT` is the actual checkout. Use a stable private `RUN` directory outside the project with an existing parent. Keep it across sessions, away from disposable temporary storage, public folders and the installed skill. With no Node, use a private checklist containing the same information and provide its path for manual recovery.
 
@@ -54,6 +54,10 @@ Use the `planHash` of the exact plan presented. The host must verify real user c
 4. For final verification, rerun the agreed checks on the delivered revision, inspect the whole diff and test recovery as appropriate. Attach a final report. Stop when complete or when every remaining action requires a decision, a resource, or further authorization. Report what remains and where to resume.
 
 ## Recover after drift
+
+For a private backup use `mission pack ROOT RUN NEW_BUNDLE` on a reconciled checkpoint. Preserve the returned digest separately. The bundle contains the full plan, events, local notes and attached evidence, including any sensitive contents. Keep it private. It does not back up the source tree, atlas, journal, external tools or untracked work. Back those up separately. For large runs retain a protected copy of the private folder. Bundles are limited to 64 MiB.
+
+On a matching working copy use `mission restore ROOT NEW_RUN BUNDLE DIGEST` with the original trusted digest. The destination must be new and outside the project. All selected file contents, including partial edits, must match. Check the objective, environment, pending steps, permissions and evidence before approving work on the new checkout. The active approval is cleared on transfer. A checksum detects changed data and cannot authenticate its author.
 
 `mission.json` is the authoritative local checkpoint and event history. `board.json` and HTML are snapshots. Use `mission status` or regenerate `overview` for live data. `plan RUN` checks saved evidence only. Do not hand-edit state or use manual `--pin` on missions.
 

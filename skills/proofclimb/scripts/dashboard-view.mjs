@@ -264,6 +264,10 @@ export function dashboardView() {
         h('details', '', h('summary', '', line('split', code(t.id), badge(t.state)), note(bdi(t.accept ?? t.kind))),
           labeled(tr('Last checkpoint','آخر نقطة حفظ'), t.checkpoint), labeled(tr('Observed result','النتيجة المرصودة'), t.observed),
           labeled(tr('Evidence files','ملفات الدليل'), join(t.evidence)),
+          t.historical ? note(tr('Earlier revision. Recheck on the current files.', 'نتيجة لنسخة سابقة. أعد الفحص على الملفات الحالية.')) :
+            t.checksRequired && labeled(tr('Checks matched','الفحوص المطابقة'), pair(t.matched, t.checksRequired)),
+          labeled(tr('Evidence layers','مستويات الأدلة'), join(t.layers)),
+          labeled(tr('Assigned reviewers','المراجعون المكلّفون'), join(t.reviewers)),
           labeled(tr('Phase','المرحلة'), t.phase && phaseName(t.phase)), labeled(tr('Priority','الأولوية'), t.priority),
           labeled(tr('Kind','النوع'), name(t.kind)), labeled(tr('Depends on','يعتمد على'), join(t.after)),
           labeled(tr('Action','الإجراء'), t.action), labeled(tr('Check','طريقة التحقق'), t.check),

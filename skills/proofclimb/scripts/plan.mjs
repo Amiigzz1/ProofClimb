@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { trace } from './trace.mjs'
 import { loadState, progress } from './progress.mjs'
+import { validateGate } from './contract.mjs'
 
 const label = s => typeof s === 'string' && s.trim() === s && s.length > 0
 const object = v => v && typeof v === 'object' && !Array.isArray(v)
@@ -38,7 +39,8 @@ const json = (root, file) => JSON.parse(read(root, file).toString('utf8').replac
 
 function validate(t) {
   fields(t, ['id', 'kind', 'accept', 'after', 'writes', 'decisions', 'evidence', 'trace', 'expires', 'basis',
-    'phase', 'priority', 'action', 'check', 'rollback', 'risks'])
+    'phase', 'priority', 'action', 'check', 'rollback', 'risks', 'gate', 'reads'])
+  if (t.gate !== undefined) validateGate(t.gate)
   need(validId(t.id), 'Invalid task ID')
   need(['discover', 'implement', 'verify'].includes(t.kind), 'Invalid kind for ' + t.id)
   need(label(t.accept) && /[\p{L}\p{N}]/u.test(t.accept) &&
@@ -48,13 +50,14 @@ function validate(t) {
   for (const key of ['action', 'check', 'rollback']) {
     if (t[key] !== undefined) need(label(t[key]), 'Describe ' + key + ' for ' + t.id)
   }
-  for (const key of ['after', 'writes', 'decisions', 'evidence', 'risks']) {
+  for (const key of ['after', 'reads', 'writes', 'decisions', 'evidence', 'risks']) {
     const list = t[key]
     if (list !== undefined) need(Array.isArray(list) && list.every(label) && new Set(list).size === list.length,
       'List distinct strings in ' + t.id + '.' + key)
   }
   need(t.kind === 'implement' || !t.writes?.length, 'Declare edits in an implement task: ' + t.id)
   t.writes?.forEach(pathParts)
+  t.reads?.forEach(pathParts)
   if (t.evidence) {
     need(t.evidence.length, 'List evidence files or omit evidence for ' + t.id)
     t.evidence.forEach(pathParts)
@@ -74,7 +77,8 @@ function validate(t) {
 }
 
 export function ordered(input) {
-  fields(input, ['tasks', 'objective', 'phases', 'inputs'])
+  fields(input, ['tasks', 'objective', 'phases', 'inputs', 'newProject'])
+  if (input.newProject !== undefined) need(typeof input.newProject === 'boolean', 'Use a boolean for newProject')
   if (input.objective !== undefined) need(label(input.objective), 'Describe the objective')
   if (input.inputs !== undefined) {
     need(Array.isArray(input.inputs), 'List project inputs')
@@ -146,6 +150,7 @@ export function plan(root, mode) {
     need(mode !== '--pin', 'Mission prerequisites are pinned automatically at dispatch')
     return progress(input, ordered(input), loadState(read(root, 'mission.json')), file => read(root, file))
   }
+  need(!input.tasks.some(t => t.gate), 'Use mission init to enforce task contracts')
   const tasks = [], completed = new Map(), groups = []
   const now = Date.now()
   for (const t of ordered(input)) {

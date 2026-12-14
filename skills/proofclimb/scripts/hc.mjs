@@ -18,6 +18,13 @@ const usage = [
   'Connect   graph ROOT FILE [FIELD...] | runtime GRAPH_JSON EVENTS_JSON',
   'Survey    survey ROOT NEW_DIR FILE OBJECTIVE [FIELD...] | rules RUN [FIELD...]',
   'Mission   mission help | mission new ROOT NEW_DIR FILE OBJECTIVE [--ar] | mission resume ROOT [RUN]',
+  'Index     atlas build|status ROOT STORE | atlas impact|show ROOT STORE FILE | atlas find ROOT STORE TERM',
+  'Database  schema ROOT FILE... (review SQL declarations and Laravel migrations in order)',
+  'Model     behavior schema FIXTURE.json | behavior run FIXTURE.json CANDIDATE.json | behavior generate FIXTURE.json CANDIDATE.json NEW.test.mjs',
+  'History   journal add|recall|review|suggest|export|inspect|import ROOT STORE CONTEXT ...',
+  'Review    mission audit ROOT RUN | mission brief ROOT RUN TASK | review ROOT RUN ATLAS [JOURNAL CONTEXT]',
+  'Transfer  mission pack ROOT RUN NEW_BUNDLE | mission restore ROOT NEW_RUN BUNDLE DIGEST',
+  'Workers   fleet pins MODULES | fleet preview ROOT RUN | fleet simulate|run ROOT RUN TRUSTED_MODULES [--limit N]',
   'Organize  team RUN [--brief ROLE | --pin findings|rulings] | adapt ROOT RUN [--tasks] | memory save|recall ROOT STORE CONTEXT',
   'Test      lab TRUSTED_ADAPTER.mjs [--seed N] [--runs N] [--steps N] [--replay FILE.json]',
   'Evaluate  assess ROOT RUN TRUSTED_ADAPTER.mjs',
@@ -285,7 +292,7 @@ try {
   } else {
     const search = ['find', 'impact'].includes(command)
     const team = ['team','adapt'].includes(command)
-    need(search || team || ['map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
+    need(search || team || ['schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
     const target = join(dir, (search ? 'research' : team ? 'team' : command) + '.mjs')
     const child = spawnSync(process.execPath, [target, ...(search || team ? [command] : []), ...args], { stdio: 'inherit', windowsHide:true })
     if (child.error) throw child.error

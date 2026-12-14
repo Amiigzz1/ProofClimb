@@ -1,0 +1,6 @@
+{
+  "operations": {
+    "move": ["UPDATE members SET desk_id = :desk WHERE id = :member"],
+    "send": ["INSERT INTO reminders SELECT loan_id, desk_id FROM routing WHERE loan_id = :loan"]
+  }
+}

@@ -18,6 +18,7 @@ const maxSize = 512 * 1024
 const maxResults = 200
 
 export { scan, docs, tests, references, localModules }
+export { exclude, sensitive, generated, textFile }
 
 function scan(root, visit, warn) {
   const skipped = { excluded: 0, links: 0, binary: 0, oversized: 0, unreadable: 0 }
