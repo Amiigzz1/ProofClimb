@@ -51,6 +51,8 @@ For changes to eligibility, shared resources or action order, [probe finite inpu
 
 For order, ownership or linked records, [mine histories and compare related outcomes](relations.md). Inspect source and follow-up coverage separately and run the paired assertion on a clean model.
 
+For limited time, [explore observed features and select tests by cost](guided.md). Use `guided` with declared cycles. Verify fitted probes and missing features before changing the release plan.
+
 For sequences that need several active steps, use [guided search](journeys.md). Add a reviewed reference and optionally a target. Carry verified examples with `--examples`. Use `--keep` to preserve a pinned plan including one previous inference. A new search can take additional reference calls. Compare the cost and the new cases with a larger ordinary plan.
 
 ## Scope and limits

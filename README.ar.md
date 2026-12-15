@@ -147,6 +147,8 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 [تتبّع الأحداث وأصل البيانات](skills/proofclimb/references/relations.md) بيساعدك تراجع مين استحق الرصيد وقت العملية، وتقارن النتيجة قبل النقل وبعده. جرّب `node examples/continuity/relations.mjs`.
 
+[فحص الحالات واختيار الاختبارات](skills/proofclimb/references/guided.md) بيساعدك تلاقي خطوات بتخالف قاعدة محددة وتختار اختبارات حسب التغطية والتكلفة. جرّب `node examples/continuity/guided.mjs`.
+
 لو المشكلة بتظهر بعد تكرار عملية أو نقلها بين أشخاص أو إلغائها بعد تجديد، جرّب `node examples/continuity/temporal.mjs`. [فحص تتابع العمليات والمهل](skills/proofclimb/references/temporal.md) بيربط الاستجابة بصاحبها وبيسيب الالتزامات المعلّقة للمراجعة. شغّل الخطط القديمة جنب الدراسة الجديدة.
 
 لو نتيجة مهمة محتاجة خطوات كتير بترتيب معيّن، جرّب `node examples/continuity/sequence.mjs`. [البحث في مسارات العمل](skills/proofclimb/references/journeys.md) بيجرّب اختيارات حسب حالة السجل على نموذج محلي موثوق. تقدر تحدّد نتيجة عايز توصل لها، أو تضيف حالات فشل اتأكدت منها قبل كده مع الحفاظ على الخطة القديمة.

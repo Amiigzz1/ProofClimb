@@ -403,6 +403,28 @@ function verify({policy,before,expected,plan,lock_sha256},root,authorFile,review
     truncated:failures.length < differences+disagreements}
 }
 
+// A batch shares only one pinned reference within this synchronous call.
+// Each receipt still passes the same challenge checks as the single-file API.
+export function challengeBatch(policyFile,beforeFile,expectedFile,pin,files) {
+  need(Array.isArray(files) && files.length>0 && files.length<=128 &&
+    [...files].every(f=>typeof f==='string' && f.length) && new Set(files).size===files.length,
+    'Use 1 to 128 distinct variant receipt paths')
+  const inputs = [policyFile,beforeFile,expectedFile]
+  const study = lock(...inputs)
+  need(pin===study.lock_sha256,'Pre-edit evidence changed. Check the original lock digest')
+  const executions = new Set()
+  const results = Array.from(files,file=>{
+    const receipt = readObservations(file,24)
+    const result = challenge(study,receipt)
+    need(!executions.has(receipt.data.execution),'Use a distinct execution for each variant')
+    executions.add(receipt.data.execution)
+    return result
+  })
+  const current = inputs.map(f=>readObservations(f,24).source_sha256)
+  need(digest([study.plan.plan_sha256,...current])===pin,'The reference changed during this batch')
+  return results
+}
+
 export function continuity(command,...args) {
   const counts = {plan:1,lock:3,challenge:5,check:7}
   need(Object.hasOwn(counts,command) && args.length === counts[command],

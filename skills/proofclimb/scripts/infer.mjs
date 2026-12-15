@@ -6,6 +6,7 @@ import { generate } from './continuity.mjs'
 import { branches } from './branches.mjs'
 import { schema } from './schema.mjs'
 import { discover } from './transitions.mjs'
+import { guide } from './guided.mjs'
 import { relationTests } from './relations.mjs'
 import { prepareScenarios, scenarios } from './scenarios.mjs'
 import { temporal, temporalLimits } from './temporal.mjs'
@@ -54,7 +55,9 @@ function inspect(root,policy,parse) {
   return {revision:digest(files),files,entries,relations,warnings}
 }
 
-export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:config,relations,examples=[]}={}) {
+export function infer(root,input,options={}) {
+  need(!Object.hasOwn(options,'guide'),'Use guided for coverage-directed proposals')
+  const {adapter,keep,search,temporal:time,scenarios:config,relations,guided,examples=[]} = options
   const policy = structuredClone(input)
   need(policy?.version===2 && policy.explore,'Use a version 2 continuity policy')
   if (policy.explore.inferred) need(keep && !policy.explore.inferred.keep?.prior,
@@ -113,6 +116,11 @@ export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:co
     interleave(tests.filter(t=>['regression','target','milestone','ordered'].includes(t.rule)),related.tests)
     omitted += related.omitted
   }
+  const guidedPlan = guided===undefined ? null : guide(policy,pilot,adapter,guided)
+  if (guidedPlan) {
+    interleave(tests.filter(t=>['regression','target','milestone','ordered'].includes(t.rule)),guidedPlan.tests)
+    omitted += guidedPlan.omitted
+  }
   if (!tests.length && route?.goals.length) {
     const goals = new Set(route.goals)
     const control = original.paths.find(p=>p.lane==='resume' && p.prefix.length<=32 && p.steps.length<=32 &&
@@ -138,6 +146,10 @@ export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:co
   if (related) {
     const {tests:extra,...evidence} = related
     basis.relations = {...evidence,proposed:extra.length}
+  }
+  if (guidedPlan) {
+    const {tests:extra,featuresByProbe,selectionPin,...summary} = guidedPlan
+    basis.guided = {...summary,proposed:extra.length}
   }
   if (regressions.length) basis.regressionPins = examples.map(e=>e.pin)
   const scope = 'Hypotheses from selected source and optional synthetic transitions. Review guards, data links and outcomes independently.'
@@ -187,6 +199,21 @@ export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:co
       const fixture = indexed.get(digest([prefix,followup])) ?? null
       return {id,source:find(source),followup:find(followup),fixture}
     })
+  }
+  if (guidedPlan) {
+    // A transformed probe can coincide with an earlier rule. Require both the
+    // exact cut and the complete action list in a selected reader group.
+    const index = new Map(plan.paths.filter(p=>p.lane==='resume').map(p=>[digest([p.prefix,p.steps]),p.fixture]))
+    const probes = guidedPlan.tests.map(({rule,prefix,steps})=>({
+      rule,fixture:index.get(digest([prefix,steps])) ?? null
+    }))
+    const fitted = probes.filter(p=>p.fixture!==null).length
+    const represented = new Set()
+    for (const [i,p] of probes.entries()) if (p.fixture)
+      for (const feature of guidedPlan.featuresByProbe[i]) represented.add(feature)
+    basis.guidedCoverage = {selected:fitted,unselected:probes.length-fitted,probes,
+      selectionPin:guidedPlan.selectionPin,represented:represented.size,
+      missing:guidedPlan.features-represented.size}
   }
   const scheduled = orders?.some(c=>c.selected)
   const reason = missing.length ? 'A required prior failure is outside the budget'
