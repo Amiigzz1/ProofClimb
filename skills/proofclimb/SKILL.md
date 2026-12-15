@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Infer workflows and test rules from code and data, trace behavior, test upgrades, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP and JS. افهم المشروع واختبر التعديل. Skip routine copy edits.
+description: Infer workflows and test rules from code and data, trace behavior, test upgrades, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP, Node.js, React, ERP and CRM. افهم المشروع واختبر التعديل. Skip routine copy edits.
 license: MIT
 metadata:
   author: ProofClimb contributors
@@ -25,6 +25,7 @@ Explain behavior or deliver a change with reproducible evidence. Match the user'
 
 ## Before an edit spans layers or interacting conditions
 
+- For updates, deletes, transfers, restorations and merges follow [business operations](references/operations.md). Start with `operations ROOT` and `policies ROOT`. Compare indirect changes, controls and event order with `effects` on two fresh isolated captures. Treat inferred rules as hypotheses. Report omitted tables, services and fields.
 - For Laravel, PHP and JS/TS use [bridge](references/bridge.md) to locate callers, HTTP verbs, paths and fields. Trace an actual request through the route, controller, service, persistence and response to the consumer. Verify uncertain paths manually. A matching path alone cannot prove a contract.
 - For multiple inputs use [contrast](references/contrast.md). List independently variable inputs and admissible values. Pick examples that separate competing rules, then keep one input fixed while varying another. Include the reverse direction and swap values that were equal in the example. Try a boundary in both modes, including an unaffected control. Before fixing one branch check the same rule in its sibling branches. If no tool is available, make a small table by hand.
 - Obtain expected results from an independent contract. Run the cases against the original before coding, then on the exact candidate. Track untested interactions separately. An example without an expected result remains open.

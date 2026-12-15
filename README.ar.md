@@ -151,6 +151,8 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 [استخراج مسارات العمل ومطابقة البيانات](skills/proofclimb/references/workflow-checks.md) بيضيف اختبارات للخطة وبيتابع تغيّر الحالة ويكشف التكرار واختلاف الترتيب. جرّب `node examples/continuity/workflow-check.mjs`.
 
+[تتبّع عمليات الأعمال](skills/proofclimb/references/operations.md) بيحدّد مواضع التعديل والحذف والنقل والاسترجاع في Laravel وPHP وNode.js وReact. بيربطها بشواهد من التوثيق والاختبارات وسجل التغييرات، وبيقارن أثر العملية على الجداول والخدمات في تشغيلين مستقلين داخل بيئة اختبار.
+
 [من الواجهة لقاعدة البيانات](skills/proofclimb/references/create-flow.md) بيولّد اختبارات من نماذج Django في بيئة مؤقتة، وبيفصل بين قبول الطلب والقيمة المخزّنة. أداة الحكم على الفروق تشتغل مع أي مشروع يوفّر أدلة بالصيغة المطلوبة.
 
 [الاختبار من غير نموذج مرجعي](skills/proofclimb/references/adaptive.md) بيقارن طرق مختلفة لتنفيذ نفس العملية، ويراجع الفروق اللي بتتكرر، ويحدد إمتى يوسّع البحث وإمتى يقف حسب الدليل والميزانية. جرّب `node examples/continuity/adaptive.mjs`.
