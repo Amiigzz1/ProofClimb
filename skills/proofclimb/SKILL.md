@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Trace behavior across code, test upgrades and business rules, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP and JS. افهم المشروع واختبر التعديل. Skip routine copy edits.
+description: Infer workflows and test rules from code and data, trace behavior, test upgrades, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP and JS. افهم المشروع واختبر التعديل. Skip routine copy edits.
 license: MIT
 metadata:
   author: ProofClimb contributors
@@ -30,6 +30,8 @@ Explain behavior or deliver a change with reproducible evidence. Match the user'
 ## Preserve behavior across changes
 
 For existing state, interacting rules or combined edits, apply the relevant checks below. Use [continuity](references/continuity.md) to generate histories and check independent observations, or run equivalent native tests. In a constrained context carry these obligations into the implementation itself.
+
+Before writing cycles by hand, [infer test cases](references/infer.md) from the affected branches, data relationships and, when available, a trusted synthetic reference. Verify each proposed guard, owner and time boundary. Keep previous paths and compare independent outcomes. A learned example describes observed behavior and may itself contain a defect.
 
 1. **Read yesterday's data.** Trace each changed writer through storage to every reader. Use an actual old writer or a saved fixture from it. Exercise fresh creation, direct resume from that snapshot and rebuilding from the original log separately. Preserve wire formats, prior keys and comparison rules. Handle missing legacy fields without overwriting explicit false, empty or zero values. Check the old reader on new output if rollback is required. If a faulty writer may have persisted bad data, use [historical recovery](references/restore.md) on disposable copies. Compare direct reads and independently controlled replay. Test the proposed migration twice, subsequent restarts and exact rollback. Never repair from an unverified history.
 2. **Keep the exceptions.** Carry the entire discovery checklist into the edit, including unselected probes. Split it into requested changes, working behavior, exclusions and unresolved choices. A broad request does not cancel a narrow exception. Trace fast paths, fallbacks and batch paths. Preserve each unaffected reader's ordering, shape, identity and side effects. Fix the smallest deciding branch.
@@ -66,6 +68,7 @@ Use each command after `node scripts/hc.mjs`. See the [extended workflow](refere
 | --- | --- |
 | Trace a web contract or generate cases | [bridge ROOT](references/bridge.md), [contrast generate DOMAIN.json](references/contrast.md) |
 | Test old snapshots and merged behavior | [continuity plan POLICY.json and continuity check](references/continuity.md) |
+| Derive workflow probes | [infer ROOT POLICY.json](references/infer.md) |
 | Rehearse a historical repair | [restore pin ARCHIVE.json and restore check](references/restore.md) |
 | Inspect callers or shared fields | [atlas](references/atlas.md), [lens](references/lens.md), [links](references/links.md) |
 | Define a contract and test it | [spec CONTRACT.json](references/spec.md), [preflight BEFORE.json](references/preflight.md), [witness MATRIX.json](references/witness.md) |

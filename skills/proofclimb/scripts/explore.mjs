@@ -12,6 +12,7 @@ function validate(policy) {
   const fields = ['seed','actions','transfers','maxPaths','maxActions','retain']
   if (option?.motifs !== undefined) fields.push('motifs')
   if (option?.extend !== undefined) fields.push('extend')
+  if (option?.inferred !== undefined) fields.push('inferred')
   shape(option,fields,'exploration settings')
   const {seed,actions,transfers,maxPaths,maxActions,retain} = option
   need(between(seed,0,0xffffffff) && typeof retain === 'boolean','Expected a uint32 seed and a retention flag')
@@ -50,7 +51,25 @@ export function explore(policy, variations) {
   const transfers = validate(policy)
   const {actions,seed,retain,maxActions,maxPaths} = policy.explore
   let baseline
-  if (policy.explore.extend !== undefined) {
+  const {inferred,...original} = policy.explore
+  if (inferred !== undefined) {
+    shape(inferred,['source','evidence','keep','probes'],'inferred tests')
+    const {keep,source,evidence,probes} = inferred
+    const pin = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x)
+    need(pin(source) && pin(evidence) && Array.isArray(probes) && between(probes.length,1,192),
+      'Supply fingerprints and 1 to 192 inferred tests')
+    const list = a => Array.isArray(a) && between(a.length,1,32) && a.every(t=>actions.includes(t))
+    for (const probe of probes) {
+      shape(probe,['rule','prefix','steps'],'inferred test')
+      need(label(probe.rule) && list(probe.prefix) && list(probe.steps),'Invalid inferred rule or action sequence')
+    }
+    if (keep !== null) {
+      shape(keep,['plan','maxPaths','maxActions'],'retained plan')
+      need(keep.maxPaths<=maxPaths && keep.maxActions<=maxActions,'Preserve the previous budgets')
+      baseline = explore({...policy,explore:{...original,maxPaths:keep.maxPaths,maxActions:keep.maxActions}},variations)
+      need(pin(keep.plan) && baseline.plan_sha256===keep.plan,'The retained plan changed')
+    } else need(original.extend===undefined,'Retain the prior extension when adding inferred probes')
+  } else if (policy.explore.extend !== undefined) {
     const {extend,motifs,...prior} = policy.explore
     shape(extend,['maxPaths','maxActions'],'previous exploration limits')
     need(motifs && extend.maxPaths<=maxPaths && extend.maxActions<=maxActions,
@@ -127,7 +146,7 @@ export function explore(policy, variations) {
   workflows(policy.explore,(history,method,prefix,tail)=>{
     if (!requests.has(history)) requests.set(history,[])
     requests.get(history).push({method,key:groupKey(prefix,tail)})
-    if (!seen.has(groupKey(prefix,tail))) candidate(history,method,prefix,tail,Boolean(baseline))
+    if (!seen.has(groupKey(prefix,tail))) candidate(history,method,prefix,tail,Boolean(baseline && !inferred))
   })
   for (const {h,rows} of series) {
     const pick = stream(seed,h.id)
@@ -149,6 +168,37 @@ export function explore(policy, variations) {
     }
   }
   const requiredGroups = paths.length/readers.length
+  // Reserve part of a diagnostic plan for existing edits and samples. An explicit pin keeps every prior group.
+  // Omitted probes stay visible even when the retained plan consumes the entire budget.
+  const inferredTests = []
+  if (inferred) {
+    const available = new Map(pool.map(row=>[groupKey(row.prefix,row.tail),row]))
+    const chosen = new Set()
+    const reserve = baseline ? 0 : Math.floor((maxPaths-paths.length)/readers.length/3)
+    const remaining = baseline ? 0 : Math.floor((maxActions-spent)/3)
+    const actual = new Map(paths.filter(p=>p.lane==='resume').map(p=>[groupKey(p.prefix,p.steps),p.fixture]))
+    for (const [i,{rule,prefix,steps}] of inferred.probes.entries()) {
+      const key = groupKey(prefix,steps)
+      if (!actual.has(key)) {
+        const row = available.get(key)
+        const cost = readers.length*(prefix.length+steps.length)
+        if (paths.length+(reserve+1)*readers.length>maxPaths || spent+cost+remaining>maxActions) continue
+        if (!row) {
+          candidate('infer-'+i,'infer-'+rule,prefix,steps)
+          available.set(key,pool.at(-1))
+        }
+        const test = available.get(key)
+        if (fits(test)) {
+          choose(test)
+          chosen.add(test)
+          actual.set(key,paths.at(-1).fixture)
+        }
+      }
+    }
+    const rest = pool.filter(row=>!chosen.has(row))
+    pool.length = 0
+    for (const row of rest) pool.push(row)
+  }
   // Greedy marginal coverage per action. Stable order resolves ties.
   while (paths.length+readers.length <= maxPaths) {
     let index = -1, best = -1
@@ -166,6 +216,21 @@ export function explore(policy, variations) {
     choose(pool[index])
     pool.splice(index,1)
   }
+  if (inferred) {
+    const actual = new Map(paths.filter(p=>p.lane==='resume').map(p=>[groupKey(p.prefix,p.steps),p.fixture]))
+    // Spend any reserve that was too small for a normal edit on remaining short probes.
+    for (const [i,{rule,prefix,steps}] of inferred.probes.entries()) {
+      const key = groupKey(prefix,steps)
+      if (!seen.has(key)) {
+        candidate('infer-'+i,'infer-'+rule,prefix,steps)
+        if (fits(pool.at(-1))) {
+          choose(pool.pop())
+          actual.set(key,paths.at(-1).fixture)
+        }
+      }
+      inferredTests.push({rule,fixture:actual.get(key) ?? null})
+    }
+  }
   const coverage = []
   if (requests.size) {
     const actual = new Map(paths.filter(p=>p.lane==='resume').map(p=>[groupKey(p.prefix,p.steps),p.fixture]))
@@ -175,5 +240,5 @@ export function explore(policy, variations) {
   }
   return {paths,observations,plan_sha256:digest({format:2,policy,paths}),
     selection:{seed,requiredGroups,...(baseline ? {carriedPaths:baseline.paths.length} : {}),offered,selected,omittedGroups:pool.length,
-      actions:spent,maxActions,maxPaths,features:covered.size,...(coverage.length ? {workflows:coverage} : {})}}
+      actions:spent,maxActions,maxPaths,features:covered.size,...(inferred ? {inferredTests} : {}),...(coverage.length ? {workflows:coverage} : {})}}
 }
