@@ -142,6 +142,31 @@ class BrowserFlows(unittest.TestCase):
         self.assertEqual(len(set(proposal["values"].values())), 2)
         self.assertTrue(all(x["decision"] == "unknown" for x in proposal["rules"]["rules"].values()))
 
+    def test_missing_control_is_not_evidence_of_disagreement(self):
+        plan = self.policy()
+        report = run(self.page, self.db, plan, plan["pin"], root=self.root,
+                     timeout_ms=2000, visible=lambda: None,
+                     reload=lambda: self.page.goto("http://127.0.0.1:8313/books/read"))
+        self.assertEqual(report["decision"], "review")
+        self.assertIn("missing-ui-evidence", report["issues"])
+        self.assertNotIn("ui-db-disagree", report["issues"])
+
+    def test_named_control_preserves_an_unexpected_value(self):
+        self.page.set_content('<input name="title" value="other">')
+        actual = _visible(self.page, {"title": "expected"}, {"title": "title"}, 150, capture_actual=True)
+        self.assertEqual(actual, {"title": "other"})
+
+    def test_decimal_scale_only_for_numeric_columns(self):
+        self.page.set_content('<input name="qty" value="17.00">')
+        args = self.page, {"qty": "17"}, {"qty": "qty"}, 250
+        self.assertIsNone(_visible(*args))
+        self.assertEqual(_visible(*args, numeric=["qty"]), {"qty": "17"})
+
+    def test_alias_cannot_hide_a_destructive_button(self):
+        self.page.set_content("<form><input name=title><button>Delete</button></form>")
+        plan = design(self.page, self.db, selectors={"Save": "button"}, submit="Save")
+        self.assertEqual(plan["decision"], "review")
+
     def test_unrelated_marker_cannot_mask_a_wrong_named_control(self):
         self.page.set_content('<div>sample-d3a61bce</div><input name="title" value="wrong">')
         self.assertIsNone(_visible(self.page, {"title": "sample-d3a61bce"}, {"title": "title"}, 150))

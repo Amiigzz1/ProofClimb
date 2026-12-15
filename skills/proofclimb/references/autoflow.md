@@ -46,7 +46,7 @@ A ready chain needs exactly one GET and one POST per operation, form evidence, m
 
 ## 4. Inspect one rendered form or component
 
-For a single-page application or custom routes, navigate using the application's own UI and wait for readiness. Scope to one form or editor. Pass a fresh SQLite observer with no open transaction. A plan never submits on its own.
+For a single-page application or custom routes, navigate using the application's own UI and wait for readiness. Scope to one form or editor. Pass a fresh SQLite observer with no open transaction or follow [field rules and related writes](field-rules.md) for a MySQL or PostgreSQL observer. A plan never submits on its own.
 
 ~~~python
 from autoflow import design, run

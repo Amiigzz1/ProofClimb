@@ -1,4 +1,4 @@
-"""Plan a local create or update from rendered controls and SQLite metadata.
+"""Plan a local create or update from rendered controls and database metadata.
 
 An inferred round trip checks consistency. Only independently linked evidence
 can support a claim about intent. No project modules are imported or run.
@@ -8,11 +8,13 @@ import json
 import re
 import sqlite3
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 import browser_plan
 from fixture_plan import _candidate, _require, _safe, schema_plan
 from journey import observe
+from sql_trials import Observer
 
 _CREATE = {"new", "create", "add", "store", "post", "publish", "submit", "إضافة", "إنشاء", "نشر"}
 _UPDATE = {"edit", "update", "تعديل", "تحديث"}
@@ -40,6 +42,8 @@ def _stop(*gaps):
 
 
 def _catalog(db, table, seed):
+    if isinstance(db, Observer):
+        return db.catalog(table, seed)
     _require(isinstance(db, sqlite3.Connection) and not db.in_transaction,
              "Use a fresh SQLite observer with no open transaction")
     cur = db.cursor()
@@ -59,6 +63,8 @@ def _catalog(db, table, seed):
 
 
 def _snapshot(db, table, meta):
+    if isinstance(db, Observer):
+        return db.rows(table)
     _require(not db.in_transaction, "Close the prior transaction before reading")
     key = meta["key"]
     columns = [c for c, spec in meta["columns"].items() if spec["type"] != "unknown"]
@@ -102,7 +108,7 @@ def _match_button(rows, submit):
             continue
         names = row["names"]
         forbidden = {"delete", "destroy", "remove", "cancel", "erase", "discard", "حذف", "إلغاء"}
-        if row["override"] or any(forbidden.intersection(_words(n)) for n in names):
+        if row["override"] or any(forbidden.intersection(_words(n)) for n in names + row.get("original", [])):
             continue
         if submit:
             if submit in names:
@@ -129,6 +135,7 @@ def _fields(scope, rows, fields, selectors):
             indices = items.evaluate_all("""es => es.map(e=>Array.from(e.ownerDocument.querySelectorAll('*')).indexOf(e))""")
             matched = [r for r in rows if indices[r["i"]] == idx]
             _require(len(matched) == 1, "Override must address a control in scope")
+            matched[0]["original"] = matched[0]["names"]
             matched[0]["names"] = [name]
     if fields is not None:
         _require(type(fields) in (list, tuple) and 0 < len(fields) <= 64 and
@@ -162,7 +169,7 @@ def _candidate_tables(catalog, controls, context, aliases, fields):
                 continue
             column = next(iter(matches))
             spec = meta["columns"][column]
-            if column == key or spec.get("reference") or spec["type"] not in ("text", "number", "integer", "date"):
+            if column == key or spec.get("generated") or spec.get("reference") or spec["type"] not in ("text", "number", "integer", "date"):
                 missing += int(required)
                 continue
             name = row["names"][0]
@@ -292,6 +299,8 @@ def design(scope, db, *, root=None, table=None, submit=None, action=None, key=No
                 return _stop("transform-length")
             values[name] = raw
             expected[column] = getattr(raw, transform)()
+            if expected[column] == raw:
+                return _stop("indistinguishable-transform")
         else:
             expected[column] = values[name]
     if len(set(expected.values())) != len(expected):
@@ -299,7 +308,8 @@ def design(scope, db, *, root=None, table=None, submit=None, action=None, key=No
     before = _snapshot(db, winner, meta)
     if action == "update" and key not in before:
         return _stop("missing-target")
-    if any(str(item[c]) == v for c, v in expected.items() for item in before.values()):
+    if any(_project(item, {c: v}, meta, rules)[0][c] == v for c, v in expected.items()
+           for item in before.values()):
         return _stop("choose-fresh-seed")
     try:
         steps = browser_plan.generate(scope, list(values), submit=None if deferred else button,
@@ -311,10 +321,15 @@ def design(scope, db, *, root=None, table=None, submit=None, action=None, key=No
                   detected=len(controls), omitted=len(controls)-len(mapping), candidates=len(choices),
                   primary=meta["key"], schema=_hash(meta), baseline=_signature(before),
                   target=_hash([page.url, forms]), version=1)
+    if isinstance(db, Observer):
+        result["database"] = db.engine
+        result["scope"] = db.pin(db.capture(winner, before))
+        result["links"] = db.metadata["relations"]
+        result["catalog_gaps"] = db.metadata["gaps"]
     return dict(result, pin=_hash(result))
 
 
-def _visible(page, expected, mapping, timeout_ms, standalone=False):
+def _visible(page, expected, mapping, timeout_ms, standalone=False, *, numeric=(), capture_actual=False):
     """Bind named inputs to columns. Standalone rendered markers must be unique."""
     script = r"""args => {
       const visible = e => e.getClientRects().length && getComputedStyle(e).visibility === 'visible'
@@ -323,7 +338,11 @@ def _visible(page, expected, mapping, timeout_ms, standalone=False):
       const values = {}
       for(const [name, col] of Object.entries(args.mapping)){
         const matches = inputs.filter(e => [e.name,e.id,e.getAttribute('aria-label'),e.placeholder].includes(name))
-        if(matches.length===1 && matches[0].value===args.expected[col]){
+        if(matches.length===1 && args.numeric.includes(col) &&
+           /^-?\d+(?:\.0+)?$/.test(matches[0].value) &&
+           matches[0].value.replace(/\.0+$/, '')===args.expected[col]){
+          values[col] = args.expected[col]
+        }else if(matches.length===1 && (args.actual || matches[0].value===args.expected[col])){
           values[col] = matches[0].value
         }else if((!matches.length || args.standalone) && Object.keys(args.mapping).length===1 && /^sample-[a-f0-9]{8}$/i.test(args.expected[col])){
           const lines = document.body.innerText.split(/[\n\t]/).map(s=>s.trim()).filter(v=>v===args.expected[col])
@@ -334,13 +353,16 @@ def _visible(page, expected, mapping, timeout_ms, standalone=False):
       return values
     }"""
     from playwright.sync_api import TimeoutError as WaitTimeout
+    args = {"expected": expected, "mapping": mapping, "standalone": standalone, "numeric": list(numeric)}
     try:
-        result = page.wait_for_function(script, arg={"expected": expected, "mapping": mapping, "standalone": standalone}, timeout=timeout_ms)
+        result = page.wait_for_function(script, arg=args, timeout=timeout_ms)
         try:
             return result.json_value()
         finally:
             result.dispose()
     except WaitTimeout:
+        if capture_actual:
+            return page.evaluate(script, dict(args, actual=True)) or None
         return None
 
 
@@ -353,6 +375,12 @@ def _project(row, expected, meta, rules):
                 re.fullmatch(r"\d{4}-\d\d-\d\d", wanted) and value == wanted + " 00:00:00"):
             value = wanted
             normalized.append(name)
+        if meta["columns"][name]["type"] == "number" and str(value) != wanted:
+            try:
+                if Decimal(str(value)) == Decimal(wanted):
+                    value = wanted
+            except InvalidOperation:
+                pass
         projected[name] = str(value) if value is not None else None
     return projected, normalized
 
@@ -376,12 +404,27 @@ def run(scope, db, plan, pin, *, root=None, reload=None, visible=None, timeout_m
     _require(_signature(before) == plan["baseline"], "Baseline changed")
     expected = plan["expected"]
     controls, representations = {}, {}
+    monitored = isinstance(db, Observer)
+    if monitored:
+        initial = db.capture(table, before)
+        _require(db.pin(initial) == plan["scope"], "Observation scope changed")
+    latest, effects = {}, []
+
+    def check_effects():
+        if monitored:
+            outcome = db.effects(initial, db.capture(table, latest["rows"]), table, latest["target"])
+            effects.extend(outcome)
+            for item in outcome:
+                if item["passed"] is not None:
+                    controls["effect." + item["table"]] = item["passed"]
+        return controls.copy()
 
     def read():
         rows = _snapshot(db, table, meta)
         added = rows.keys() - before.keys()
         target = (next(iter(added)) if len(added) == 1 else None) if action == "create" else key
         row = rows.get(target)
+        latest.update(rows=rows, target=target)
         controls.update(target=row is not None, no_removed=before.keys() <= rows.keys(),
                         insert_count=len(added) == int(action == "create"),
                         neighbors=all(rows.get(k) == v for k, v in before.items() if k != target))
@@ -389,7 +432,19 @@ def run(scope, db, plan, pin, *, root=None, reload=None, visible=None, timeout_m
             return None
         projected, normalized = _project(row, expected, meta, plan["rules"])
         representations.update(date_midnight=normalized, raw_equal=all(str(row[c]) == v for c,v in expected.items()))
+        representations["decimal_scale"] = [k for k in numeric if projected[k] == expected[k]
+                                             and str(row[k]) != expected[k]]
         return projected
+
+    numeric = [k for k in expected if meta["columns"][k]["type"] == "number"]
+    missing = False
+
+    def read_page():
+        nonlocal missing
+        view = visible() if visible else _visible(page, expected, plan["mapping"], timeout_ms,
+                                                  bool(plan["inferred"]), numeric=numeric, capture_actual=True)
+        missing = view is None
+        return view
 
     def perform():
         browser_plan.perform(scope, plan["steps"], plan["values"], timeout_ms=timeout_ms)
@@ -420,13 +475,19 @@ def run(scope, db, plan, pin, *, root=None, reload=None, visible=None, timeout_m
             perform()
 
     report = observe(page, case=table + "." + action, action=submit, stored=read, expected=expected,
-                     visible=visible if visible else lambda: _visible(page, expected, plan["mapping"], timeout_ms, bool(plan["inferred"])),
-                     reload=reload, checks=lambda: controls.copy(), timeout_ms=timeout_ms,
+                     visible=read_page,
+                     reload=reload, checks=check_effects, timeout_ms=timeout_ms,
                      response_match=response_match, background_match=background_match)
+    if missing:
+        report["issues"] = sorted((set(report["issues"]) - {"ui-db-disagree"}) | {"missing-ui-evidence"})
+        report["decision"] = "review"
     rules = plan["rules"]
     supported = sorted(c for c in expected if rules["rules"][c]["decision"] == "supported")
     report.update(pin=pin, representation=representations, supported=supported, unresolved=sorted(set(expected) - set(supported)),
                   evidence_gaps=len(rules["gaps"]), bindings=len(expected), omitted=plan["omitted"],
                   basis="linked-evidence" if len(supported) == len(expected) and not rules["gaps"]
                   else "round-trip")
+    if monitored:
+        report.update(database=db.engine, effects=effects, catalog_gaps=plan["catalog_gaps"],
+                      unverified_tables=[x["table"] for x in effects if x["passed"] is None])
     return report

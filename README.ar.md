@@ -151,6 +151,8 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 [استخراج مسارات العمل ومطابقة البيانات](skills/proofclimb/references/workflow-checks.md) بيضيف اختبارات للخطة وبيتابع تغيّر الحالة ويكشف التكرار واختلاف الترتيب. جرّب `node examples/continuity/workflow-check.mjs`.
 
+[قواعد الحقول والتعديلات المرتبطة](skills/proofclimb/references/field-rules.md) بتتبع قيود التحقق في ملفات PHP وDjango، وبتقترح اختبارات عند حدود القيم. الفحص المتكرر بيستفيد من التحليل السابق بعد التأكد من بصمات الملفات. تقدر تراقب الصفوف المرتبطة بالعملية في قواعد اختبار مؤقتة على MySQL وPostgreSQL.
+
 [اكتشاف دورة العمل واختبارها](skills/proofclimb/references/autoflow.md) بيجمع مسارات الإنشاء والتعديل من الكود، ويجهّز نسخة مستقلة من قاعدة اختبار SQLite، ويربط حقول الواجهة بالبيانات. بيفصل بين سلوك شُفناه في التطبيق وقاعدة ليها دليل من التوثيق أو الاختبارات.
 
 [تتبّع تعديلات Laravel وReact](skills/proofclimb/references/stack.md) بيضيف تحليل اختياري لتركيب الكود، وتجهيز مقترحات بيانات اختبار لـ MySQL وPostgreSQL، وتوليد خطوات Playwright من الواجهة، وقياس أثر تعديل مستخدمين في نفس الوقت على البيانات المحفوظة.

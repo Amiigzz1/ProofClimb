@@ -37,7 +37,7 @@ def _ordinary(info):
         getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def _sources(root, scanned, gaps):
+def _sources(root, scanned, gaps, *, rules=False):
     root = Path(root).absolute()
     if not _ordinary(root.lstat()) or not root.is_dir():
         raise ValueError("Choose a regular local project directory")
@@ -61,7 +61,9 @@ def _sources(root, scanned, gaps):
                     # Filter irrelevant regular files before constructing paths.
                     # All selected entries still undergo fresh link and identity checks.
                     ext = os.path.splitext(name)[1].lower()
-                    if (item.is_file(follow_symlinks=False) and ext not in _DOC_EXT and
+                    if (item.is_file(follow_symlinks=False) and rules and ext not in (".py", ".php")):
+                        continue
+                    if (item.is_file(follow_symlinks=False) and not rules and ext not in _DOC_EXT and
                             not (ext in _TEST_EXT and _TEST.search(prefix + name))):
                         continue
                     if not _archived(name):
@@ -85,7 +87,9 @@ def _sources(root, scanned, gaps):
                         queue.append((path, depth + 1, file + "/"))
                     continue
                 docs = ext in _DOC_EXT
-                if not docs and not (ext in _TEST_EXT and _TEST.search(file)):
+                if rules and ext not in (".py", ".php"):
+                    continue
+                if not rules and not docs and not (ext in _TEST_EXT and _TEST.search(file)):
                     continue
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     scanned["links"] += 1
