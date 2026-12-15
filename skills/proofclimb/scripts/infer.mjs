@@ -211,6 +211,7 @@ export function infer(root,input,options={}) {
     const represented = new Set()
     for (const [i,p] of probes.entries()) if (p.fixture)
       for (const feature of guidedPlan.featuresByProbe[i]) represented.add(feature)
+    basis.processPin = digest([plan.plan_sha256,basis.pilot,basis.guided])
     basis.guidedCoverage = {selected:fitted,unselected:probes.length-fitted,probes,
       selectionPin:guidedPlan.selectionPin,represented:represented.size,
       missing:guidedPlan.features-represented.size}
