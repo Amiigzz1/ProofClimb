@@ -24,6 +24,8 @@ const usage = [
   'Schedule  dispatch ROOT RUN [--parallel N] [--task ID] [--link ID OTHER]... [--ar]',
   'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
   'Compare   compare METRICS.json (paired custom measurements only)',
+  'Check     preflight BEFORE.json (recorded test program outcomes before a repair)',
+  'Verify    witness MATRIX.json (named assertions on baseline, clean, isolated faults and candidate)',
   'Database  schema ROOT FILE... (review SQL declarations and Laravel migrations in order)',
   'Model     behavior schema FIXTURE.json | behavior run FIXTURE.json CANDIDATE.json | behavior generate FIXTURE.json CANDIDATE.json NEW.test.mjs',
   'History   journal add|recall|review|suggest|export|inspect|import ROOT STORE CONTEXT ...',
@@ -309,7 +311,7 @@ try {
   } else {
     const search = ['find', 'impact'].includes(command)
     const team = ['team','adapt'].includes(command)
-    need(search || team || ['dispatch','recall','compare','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
+    need(search || team || ['dispatch','recall','compare','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
     const target = join(dir, (search ? 'research' : team ? 'team' : command) + '.mjs')
     const child = spawnSync(process.execPath, [target, ...(search || team ? [command] : []), ...args], { stdio: 'inherit', windowsHide:true })
     if (child.error) throw child.error

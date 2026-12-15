@@ -125,6 +125,7 @@ node skills/proofclimb/scripts/hc.mjs outline . examples/permissions/site.mjs
 | [mission](skills/proofclimb/references/mission.md) | Plan in stages, record approval, schedule dependent tasks, save checkpoints and resume across conversations. |
 | [survey, team, rules, adapt](skills/proofclimb/references/coordination.md) | Draft tasks, dispatch briefs through the host, pin reviewers' evidence, surface conflicts and revisit affected work. |
 | [graph, runtime](skills/proofclimb/references/graph.md) | Locate decisions and compare predicted effects with observed calls in Node or SQLite. |
+| [preflight](skills/proofclimb/references/preflight.md), [witness](skills/proofclimb/references/witness.md) | Check a regression program against a working reference before edits. Connect each failure to an isolated fault and recheck the final result with the same controls. Both commands read recorded evidence. |
 | [lab](skills/proofclimb/references/lab.md), [assess](skills/proofclimb/references/assess.md) | Generate and shrink stateful scenarios, compare old and new behavior, test deliberate faults and require candidate evidence. |
 | [memory, benchmark](skills/proofclimb/references/coordination.md) | Keep opt-in local project notes with stale evidence checks. Measure the helpers on known fixtures. |
 | [overview, dashboard, history](skills/proofclimb/references/dashboard.md) | Explore a bilingual offline snapshot and replay the saved decision history. |
