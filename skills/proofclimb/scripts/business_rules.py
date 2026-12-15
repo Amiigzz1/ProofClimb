@@ -1,6 +1,7 @@
 """Trace declared field constraints to their sources without executing project code."""
 import ast
 from collections import defaultdict
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -10,7 +11,8 @@ import sys
 
 from expectations import _sources, _TEST
 from fixture_plan import _safe
-from rule_php import php_rules
+from rule_php import PHPIndex, php_rules
+from rule_witness import php_signals, python_signals, same_subject
 
 
 def _name(expr):
@@ -45,13 +47,27 @@ def _assignments(node):
 
 
 def _module(file):
-    p = PurePosixPath(file).with_suffix("")
-    return ".".join(p.parts[:-1] if p.name == "__init__" else p.parts)
+    return file.rsplit(".", 1)[0].removesuffix("/__init__").replace("/", ".")
+
+
+class _Modules(dict):
+    """Build suffix matches once per snapshot, retaining ambiguous modules."""
+    def __init__(self):
+        super().__init__()
+        self.paths = defaultdict(list)
+
+    def __setitem__(self, path, obj):
+        super().__setitem__(path, obj)
+        parts = _module(path).split(".")
+        for i in range(len(parts)):
+            self.paths[".".join(parts[i:])].append(path)
 
 
 def _parse_python(file, source):
     tree = ast.parse(source)
     info = {"constants": dict(_assignments(tree)), "imports": {}, "owners": [], "classes": {}}
+    info["lines"] = {}
+    info["helpers"] = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     for item in tree.body:
         if isinstance(item, ast.ImportFrom):
             prefix = _module(file).split(".")
@@ -61,18 +77,23 @@ def _parse_python(file, source):
             module = ".".join(base + ([item.module] if item.module else []))
             for name in item.names:
                 info["imports"][name.asname or name.name] = (module, name.name)
+                info["lines"][name.asname or name.name] = item.lineno
         if isinstance(item, ast.Import):
             for name in item.names:
                 info["imports"][name.asname or name.name.split(".")[0]] = (name.name, "")
+                info["lines"][name.asname or name.name.split(".")[0]] = item.lineno
         if isinstance(item, ast.ClassDef):
             info["classes"][item.name] = item
             if any(isinstance(value, ast.Call) and _is_field(value)
                    for _, value in _assignments(item)):
                 info["owners"].append(item)
+    info["bindings"] = set().union(info["constants"], info["imports"], info["helpers"], info["classes"])
     return info
 
 
-def _import_target(index, file, symbol):
+def _import_target(index, file, symbol, proof=None, depth=0):
+    if depth >= 8:
+        return None, ""
     parts = symbol.split(".")
     if parts[0] not in index[file]["imports"]:
         return file, symbol
@@ -81,12 +102,115 @@ def _import_target(index, file, symbol):
         parts[0] = original
     else:
         parts = parts[1:]
-    matches = [k for k in index if _module(k) == module or _module(k).endswith("." + module)]
+    matches = index.paths.get(module, ())
     if len(matches) > 1:
         matches = [k for k in matches if _module(k).split(".")[0] == _module(file).split(".")[0]]
     if len(matches) != 1:
         return None, ""
-    return matches[0], ".".join(parts)
+    target, name = matches[0], ".".join(parts)
+    if proof is not None and parts and parts[0] in index[target]["imports"]:
+        proof.add((target, index[target]["lines"][parts[0]]))
+        return _import_target(index, target, name, proof, depth + 1)
+    return target, name
+
+
+def _enum_values(index, file, owner, proof, depth, budget):
+    """Django stores the value, not the translated label or an enum.nonmember."""
+    if not any(_leaf(base) in ("TextChoices", "IntegerChoices") for base in owner.bases):
+        return None
+    proof.add((file, owner.lineno))
+    result = []
+    info = index[file]
+    for field, item in _assignments(owner):
+        if field.startswith("_"):
+            continue
+        if isinstance(item, ast.Call):
+            func = _name(item.func).split(".")
+            module, symbol = info["imports"].get(func[0], ("", ""))
+            if module == "enum" and ([symbol] + func[1:] if symbol else func[1:]) == ["nonmember"]:
+                continue
+        if isinstance(item, ast.Tuple) and len(item.elts) == 2:
+            item = item.elts[0]
+        value = _value(index, file, item, proof, depth + 1, budget)
+        if len(result) >= 128 or type(value) not in (str, int) or value in result:
+            return None
+        proof.add((file, item.lineno))
+        result.append(value)
+    return result or None
+
+
+def _width(expr, receiver):
+    """Recognize the exact expression max(len(v) for v in receiver.values)."""
+    if not (isinstance(expr, ast.Call) and _name(expr.func) == "max" and
+            len(expr.args) == 1 and not expr.keywords):
+        return False
+    gen = expr.args[0]
+    if not isinstance(gen, (ast.GeneratorExp, ast.ListComp)) or len(gen.generators) != 1:
+        return False
+    loop = gen.generators[0]
+    return (not loop.ifs and not loop.is_async and isinstance(loop.target, ast.Name)
+            and loop.target.id != "len" and _name(loop.iter) == receiver + ".values"
+            and isinstance(gen.elt, ast.Call) and _name(gen.elt.func) == "len"
+            and len(gen.elt.args) == 1 and not gen.elt.keywords
+            and _name(gen.elt.args[0]) == loop.target.id)
+
+
+def _computed(index, file, expr, proof, depth, budget):
+    # Resolve pure zero-argument calls only. No evaluation, imports or object creation.
+    path = _name(expr.func).split(".")
+    module, original = index[file]["imports"].get(path[0], ("", ""))
+    if module == "decimal" and ([original] + path[1:] if original else path[1:]) == ["Decimal"]:
+        if len(expr.args) != 1 or expr.keywords or not isinstance(expr.args[0], ast.Constant):
+            return None
+        value = expr.args[0].value
+        if type(value) not in (str, int) or not re.fullmatch(r"[+-]?\d{1,20}(?:\.\d{1,20})?", str(value)):
+            return None
+        decimal = Decimal(value)
+        proof.add((file, expr.lineno))
+        if decimal == int(decimal):
+            return int(decimal)
+        return float(decimal) if Decimal(str(float(decimal))) == decimal else None
+    if expr.args or expr.keywords:
+        return None
+    src, key = _import_target(index, file, _name(expr.func), proof)
+    if not src or not key:
+        return None
+    info = index[src]
+    parts = key.split(".")
+    if len(parts) == 1:
+        function = info["helpers"].get(key)
+        if not function or function.decorator_list:
+            return None
+        cls = None
+    elif len(parts) == 2:
+        cls = info["classes"].get(parts[0])
+        if not cls:
+            return None
+        candidates = [m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == parts[1]]
+        if len(candidates) != 1 or [_name(d) for d in candidates[0].decorator_list] != ["classmethod"]:
+            return None
+        function = candidates[0]
+    else:
+        return None
+    args = function.args
+    if (args.vararg or args.kwarg or args.kwonlyargs or args.defaults or args.posonlyargs
+            or len(args.args) != int(cls is not None)):
+        return None
+    body = function.body[1:] if ast.get_docstring(function, clean=False) is not None else function.body
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    result = body[0].value
+    proof.update(((file, expr.lineno), (src, function.lineno), (src, body[0].lineno)))
+    if not cls:
+        return _value(index, src, result, proof, depth + 1, budget)
+    param = args.args[0].arg
+    if (param in ("max", "len") or not _width(result, param)
+            or {"max", "len"}.intersection(info["bindings"])):
+        return None
+    values = _enum_values(index, src, cls, proof, depth, budget)
+    if values and all(type(x) is str for x in values):
+        return max(map(len, values))
+    return None
 
 
 def _value(index, file, expr, proof, depth=0, budget=None):
@@ -99,6 +223,8 @@ def _value(index, file, expr, proof, depth=0, budget=None):
         if type(expr.value) is float and not math.isfinite(expr.value):
             return None
         return expr.value
+    if isinstance(expr, ast.Call):
+        return _computed(index, file, expr, proof, depth, budget)
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
         v = _value(index, file, expr.operand, proof, depth+1, budget)
         return -v if type(v) in (int, float) else None
@@ -109,7 +235,7 @@ def _value(index, file, expr, proof, depth=0, budget=None):
     name = _name(expr)
     if not name:
         return None
-    origin, key = _import_target(index, file, name)
+    origin, key = _import_target(index, file, name, proof)
     if not origin:
         return None
     item = index[origin]
@@ -118,10 +244,8 @@ def _value(index, file, expr, proof, depth=0, budget=None):
         proof.add((origin, target.lineno))
         return _value(index, origin, target, proof, depth+1, budget)
     owner = item["classes"].get(key.split(".")[0])
-    if owner and key.endswith(".choices") and any(_leaf(x) in ("TextChoices", "IntegerChoices") for x in owner.bases):
-        proof.add((origin, owner.lineno))
-        return [_value(index, origin, x, proof, depth+1, budget)
-                for field, x in _assignments(owner) if not field.startswith("_")]
+    if owner and key == owner.name + ".choices":
+        return _enum_values(index, origin, owner, proof, depth, budget)
     return None
 
 
@@ -162,7 +286,7 @@ def _choice_refs(index, file, expr, proof, owner):
             result.append(_value(index, file, key, proof))
         return result
     if name.endswith(".CHOICES"):
-        src, key = _import_target(index, file, name.split(".")[0])
+        src, key = _import_target(index, file, name.split(".")[0], proof)
         cls = index[src]["classes"].get(key) if src else None
         if cls and "CHOICES" in dict(_assignments(cls)):
             return _choice_refs(index, src, ast.Name(id="CHOICES"), proof, cls)
@@ -170,14 +294,10 @@ def _choice_refs(index, file, expr, proof, owner):
         nested = next((n for n in owner.body if isinstance(n, ast.ClassDef) and
                        n.name == name.split(".")[0]), None)
         if nested and any(_leaf(x) in ("TextChoices", "IntegerChoices") for x in nested.bases):
-            values = [v for k, v in _assignments(nested) if not k.startswith("_")]
-            if not values or len(values) > 128:
-                return None
-            proof.add((file, values[0].lineno))
-            return [_value(index, file, v, proof) for v in values]
+            return _enum_values(index, file, nested, proof, 0, [512])
     if not name:
         return _value(index, file, expr, proof)
-    src, key = _import_target(index, file, name)
+    src, key = _import_target(index, file, name, proof)
     if not src:
         return None
     if key not in index[src]["classes"] and "*" in index[file]["imports"]:
@@ -256,7 +376,7 @@ def _python(index, file, gap):
                              ("unique", "unique"), ("null", "nullable"), ("choices", "choices")):
                 if kw not in kwargs or contact and kw == "choices":
                     continue
-                proof = set()
+                proof = {(file, kwargs[kw].lineno)} if kwargs[kw].lineno != call.lineno else set()
                 if rule == "choices":
                     v = _choices(_choice_refs(index, file, kwargs[kw], proof, owner))
                 else:
@@ -297,7 +417,7 @@ def _python(index, file, gap):
                 if not rule:
                     gap(file, call.lineno, "custom-validator")
                     continue
-                proof = definitions.copy()
+                proof = definitions | {(src, check.lineno)}
                 arg = check.args[0] if check.args else next((k.value for k in check.keywords if k.arg == "limit_value"), None)
                 value = _value(index, src, arg, proof)
                 if type(value) in (int, float):
@@ -362,9 +482,15 @@ def _proof(files, file, line):
 
 
 def _matches(row, signal):
-    file, _, title = signal
+    file, _, title, subject, reason, detail = signal
+    if reason in ("member-example", "request-example") and str(detail) not in row["value"]:
+        return False
+    if reason == "short-input" and not (type(row["value"]) is int and detail < row["value"]):
+        return False
+    if subject and not same_subject(row["owner"], subject):
+        return False
     token = re.sub(r"Create|Store|Edit|Update|Patch|Request|Model|Form", "", row["owner"]).lower()
-    if not token or token not in PurePosixPath(file).stem.lower():
+    if not token or (not subject and token not in PurePosixPath(file).stem.lower()):
         return False
     if row["file"].split("/")[0] != file.split("/")[0] and "/" in row["file"] and "/" in file:
         if row["file"].split("/")[0] not in ("app", "src"):
@@ -383,7 +509,7 @@ class RuleIndex:
 
     def scan(self, root):
         from rule_php import parse
-        python, php, signals, files, cache = {}, {}, defaultdict(list), {}, {}
+        python, php, signals, files, cache = _Modules(), PHPIndex(), defaultdict(list), {}, {}
         scanned = {"files": 0, "entries": 0, "bytes": 0, "links": 0}
         gaps, notes, rules = set(), [], []
         reused = size = 0
@@ -397,25 +523,28 @@ class RuleIndex:
         for file, digest, source, ext in _sources(root, scanned, gaps, rules=True):
             files[file] = digest
             test = bool(_TEST.search(file))
-            if ext == ".php" and not test and "enum " not in source and "const " not in source and (
+            key = (file, digest)
+            if ext == ".php" and not test and key not in self._cache and (
                     "function" not in source or ("class" not in source and "trait" not in source)
                     or "[" not in source and "rules" not in source and "Request" not in source):
-                continue
-            key = (file, digest)
+                if not re.search(r"\b(?:enum|const|interface)\s", source):
+                    continue
             try:
                 if key in self._cache:
                     obj = self._cache[key]
                     reused += 1
                 elif test:
-                    obj = list(_signals(source))
+                    obj = [(*hit, "", "assertion") for hit in _signals(source)] if ext == ".php" else []
+                    obj.extend((php_signals if ext == ".php" else python_signals)(source))
                 else:
                     obj = _parse_python(file, source) if ext == ".py" else parse(source)
                 if len(cache) < 512 and size + len(source) <= 4 * 1024 * 1024:
                     cache[key] = obj
                     size += len(source)
                 if test:
-                    for field, line, kind, value, title in obj:
-                        signals[(field, kind, value)].append((file, line, title))
+                    for field, line, kind, value, title, subject, reason, *extra in obj:
+                        detail = extra[0] if extra else None
+                        signals[(field, kind, value)].append((file, line, title, subject, reason, detail))
                 else:
                     (python if ext == ".py" else php)[file] = obj
             except (RecursionError, SyntaxError, ValueError, IndexError, OverflowError):
@@ -424,6 +553,7 @@ class RuleIndex:
         stamp = (files, scanned, notes.copy(), sorted(gaps))
         if self._last and self._last[0] == stamp:
             return dict(json.loads(self._last[1]), reused=reused)
+        php.link()
         for file in sorted(list(python) + list(php)):
             rows = _python(python, file, gap) if file in python else php_rules(php, file, _action, gap)
             for row in rows:
@@ -436,8 +566,18 @@ class RuleIndex:
                     row["consumers"] = [_proof(files, f, n) for f, n in row["consumers"]]
                 key = (row["field"], row["rule"], row["value"])
                 refs = signals.get(key[:2] + (None,), []) if type(row["value"]) is list else signals.get(key, [])
-                row["test_candidates"] = [_proof(files, f, n) for f, n, t in refs[:128]
-                                          if _matches(row, (f, n, t))][:6]
+                candidates = {}
+                if row["rule"] == "min_length":
+                    refs = refs + signals.get(key[:2] + (None,), [])
+                for signal in refs[:128]:
+                    f, n, _, _, reason, _ = signal
+                    if _matches(row, signal):
+                        candidates[f, n] = dict(_proof(files, f, n), signal=reason)
+                priority = {"assertion": 0, "blank-field-error": 0, "duplicate-insert": 0,
+                            "paired-input": 0, "omitted-input": 0, "parameter-example": 1,
+                            "null-readback": 1, "member-example": 1, "short-input": 1}
+                row["test_candidates"] = sorted(candidates.values(),
+                                                key=lambda ref: priority.get(ref["signal"], 2))[:12]
                 rules.append(row)
         owners = defaultdict(list)
         for i, row in enumerate(rules):

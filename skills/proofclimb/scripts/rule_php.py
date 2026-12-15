@@ -50,7 +50,10 @@ def _literal(raw):
 
 class _Methods(dict):
     def resolve(self, name):
-        return self.imports.get(name, (self.namespace + "\\" + name).lstrip("\\"))
+        if name.startswith("\\"):
+            return name[1:]
+        root, separator, tail = name.partition("\\")
+        return self.imports.get(root, (self.namespace + "\\" + root).lstrip("\\")) + separator + tail
 
 
 class _SimpleValidatorMethods(_Methods):
@@ -72,16 +75,19 @@ def parse(source):
     nodes = _tree(source)
     simple = "SimpleValidator" in source and _simple_imports(nodes)
     result, namespace, imports = {}, "", {}
+    unsupported = sum(t[0] == "namespace" for t in nodes) > 1
     for statement in _split(nodes, ";"):
         names = [v[0] for v in statement]
         if "namespace" in names and "{" not in names:
             namespace = "".join(names[names.index("namespace")+1:]).lstrip("\\")
-        elif names[0] == "use" and "{" not in names:
+        elif names[0] == "use" and ("," in names or "{" in names or names[-1] in imports):
+            unsupported = True
+        elif names[0] == "use":
             path = names[1:names.index("as")] if "as" in names else names[1:]
             if path:
                 imports[names[-1]] = "".join(path).lstrip("\\")
     for i, t in enumerate(nodes):
-        if t[0] not in ("class", "trait", "enum") or not i+1 < len(nodes) or i and nodes[i-1][0] == "::":
+        if t[0] not in ("class", "interface", "trait", "enum") or not i+1 < len(nodes) or i and nodes[i-1][0] == "::":
             continue
         name = nodes[i+1][0]
         tail = nodes[i+2:i+24]
@@ -93,11 +99,26 @@ def parse(source):
         methods.kind, methods.namespace, methods.imports = t[0], namespace, imports
         methods.identity = (namespace + "\\" + name).lstrip("\\")
         methods.cases, methods.traits, methods.constants = {}, [], {}
+        methods.parent, methods.ambiguous = parent, unsupported or name in result
+        methods.private, methods.static, methods.protected = set(), set(), set()
+        methods.abstract = i > 0 and nodes[i-1][0] == "abstract"
         for j, n in enumerate(body):
             if n[0] == "use" and j+2 < len(body) and body[j+2][0] == ";":
                 methods.traits.append(body[j+1][0])
-            if n[0] == "const" and j+4 < len(body) and body[j+2][0] == "=" and body[j+4][0] == ";":
-                methods.constants[body[j+1][0]] = body[j+3]
+            if n[0] == "const":
+                end = next((k for k in range(j+1, min(j+50, len(body))) if body[k][0] == ";"), None)
+                if end is None:
+                    continue
+                public = not any(t[0] in ("protected", "private") for t in body[max(0, j-2):j])
+                for item in _split(body[j+1:end]):
+                    if item[0][0] in ("int", "string"):
+                        item = item[1:]
+                    if len(item) < 3 or item[1][0] != "=":
+                        continue
+                    constant, line, _ = item[0]
+                    if constant in methods.constants:
+                        methods.ambiguous = True
+                    methods.constants[constant] = item[2:], line, public
             if n[0] == "case" and j+2 < len(body) and body[j+2][0] in (";", "="):
                 methods.cases[body[j+1][0]] = n[1]
             if n[0] != "function" or j+2 >= len(body) or body[j+2][0] != "(":
@@ -105,8 +126,49 @@ def parse(source):
             block = next((k for k in body[j+3:j+20] if k[0] in ("{", ";")), None)
             if block and block[2]:
                 methods[body[j+1][0]] = (body[j+2][2], block[2])
+                for mod in body[max(0, j-3):j][::-1]:
+                    if mod[0] not in ("public", "protected", "private", "static", "final"):
+                        break
+                    if mod[0] in ("protected", "private", "static"):
+                        getattr(methods, mod[0]).add(body[j+1][0])
         result[name] = parent, methods
     return result
+
+
+def _static_prefix(expr):
+    """Read complete leading directives before a computed lookup scope."""
+    if len(expr) < 3 or expr[1][0] != ".":
+        return []
+    text = _literal(expr[0][0])
+    parts = text.split("|")
+    if len(parts) < 2 or not re.fullmatch(r"exists:\w+(?:,\w+)*,", parts[-1]):
+        return []
+    # Only property access, zero-argument getters, literal indices and extra
+    # lookup columns are permitted after the incomplete exists directive.
+    cursor = 1
+    while cursor < len(expr):
+        if expr[cursor][0] != "." or cursor+1 == len(expr):
+            return []
+        term = expr[cursor+1][0]
+        cursor += 2
+        if re.fullmatch(r",\w+,", _literal(term)):
+            continue
+        if not term.startswith("$"):
+            return []
+        while cursor < len(expr) and expr[cursor][0] != ".":
+            if expr[cursor][0] == "[":
+                key = expr[cursor][2]
+                if len(key) != 1 or not _literal(key[0][0]):
+                    return []
+                cursor += 1
+            elif (expr[cursor][0] == "->" and cursor+1 < len(expr)
+                  and re.fullmatch(r"\w+", expr[cursor+1][0])):
+                cursor += 2
+                if cursor < len(expr) and expr[cursor][0] == "(" and not expr[cursor][2]:
+                    cursor += 1
+            else:
+                return []
+    return parts[:-1]
 
 
 def _flatten(items, resolve, enum=None, limit=None):
@@ -120,12 +182,16 @@ def _flatten(items, resolve, enum=None, limit=None):
         if limit and len(arg) == 5 and arg[1][0] == "." and arg[3][0] == "::" and _literal(arg[0][0]) in ("min:", "max:"):
             value = limit(arg[2][0], arg[4][0])
             if value is not None:
-                yield _literal(arg[0][0]) + value, arg[0][1], None
+                raw, refs = value
+                yield _literal(arg[0][0]) + raw, arg[0][1], None, refs
         elif [x[0] for x in arg] == ["Rule", "::", "unique", "(", "->", "ignore", "("]:
             params = list(_split(arg[3][2]))
             if (len(params) == 2 and all(len(p) == 1 and _safe(_literal(p[0][0])) for p in params)
                     and [x[0] for x in arg[6][2]] == ["$this", "->", "id"]):
                 yield "unique:" + ",".join(_literal(p[0][0]) for p in params), arg[0][1], None
+        elif len(arg) >= 3 and arg[1][0] == ".":
+            for rule in _static_prefix(arg):
+                yield rule, arg[0][1], None
         elif len(arg) == 1 and _literal(arg[0][0]):
             text = _literal(arg[0][0])
             if "regex:" not in text:
@@ -146,7 +212,8 @@ def _flatten(items, resolve, enum=None, limit=None):
                 elif pieces and enum:
                     options = [enum(piece) for piece in pieces]
                     if all(options):
-                        yield "in:" + ",".join(options), arg[0][1], None
+                        yield "in:" + ",".join(name for name, _ in options), arg[0][1], None, [
+                            ref for _, ref in options]
 
 
 def _helper(parameters, block, supplied):
@@ -278,8 +345,7 @@ def _object_rules(file, owner, methods, gap):
 
 def _definition(index, file, methods, local, kind):
     identity = methods.resolve(local)
-    matches = [(f, item) for f, data in index.items() for _, item in data.values()
-               if item.kind == kind and item.identity == identity]
+    matches = index.lookup.get((kind, identity), ())
     if len(matches) > 1:
         matches = [(f, item) for f, item in matches if f.split("/")[0] == file.split("/")[0]]
     if len(matches) != 1:
@@ -287,52 +353,256 @@ def _definition(index, file, methods, local, kind):
     return matches[0]
 
 
-def _request_map(index, file, methods):
+class _Constants:
+    """Resolve scalar symbols without loading PHP code or guessing a class by its basename."""
+    def __init__(self, index):
+        self.index, self.by_name = index, None
+
+    def lookup(self, file, scope, expr, seen=()):
+        if len(expr) < 3 or len(expr) > 32 or expr[-2][0] != "::" or len(seen) >= 8 or scope.ambiguous:
+            raise ValueError()
+        names = [n[0] for n in expr[:-2]]
+        symbol = expr[-1][0]
+        if not re.fullmatch(r"[A-Za-z_]\w*", symbol):
+            raise ValueError()
+        if names == ["self"] and scope.kind != "trait":
+            src, cls = file, scope
+        else:
+            if names == ["parent"] and scope.kind == "class" and scope.parent:
+                names = [scope.parent]
+            if names[0] in ("parent", "static", "self", "namespace"):
+                raise ValueError()
+            target = "".join(names)
+            if not re.fullmatch(r"\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*", target):
+                raise ValueError()
+            if target.startswith("\\"):
+                identity = target[1:]
+            else:
+                root, sep, tail = target.partition("\\")
+                identity = scope.resolve(root) + sep + tail
+            if self.by_name is None:
+                self.by_name = {}
+                for path, owners in self.index.items():
+                    for _, obj in owners.values():
+                        self.by_name.setdefault(obj.identity, []).append((path, obj))
+            candidates = self.by_name.get(identity, ())
+            if len(candidates) != 1:
+                raise ValueError()
+            src, cls = candidates[0]
+        if (cls.ambiguous or cls.kind not in ("class", "interface") or symbol not in cls.constants
+                or (cls.identity, symbol) in seen):
+            raise ValueError()
+        value, line, public = cls.constants[symbol]
+        if cls is not scope and not public:
+            raise ValueError()
+        refs = [(src, line)]
+        if len(value) == 1:
+            return value[0][0], refs
+        raw, other = self.lookup(src, cls, value, seen + ((cls.identity, symbol),))
+        return raw, refs + other
+
+    def key(self, file, scope, tokens):
+        if not tokens:
+            raise ValueError()
+        if len(tokens) == 1:
+            raw, refs = tokens[0][0], []
+        else:
+            raw, refs = self.lookup(file, scope, tokens)
+        field = _literal(raw)
+        if not field:
+            raise ValueError()
+        return field, refs
+
+    def entry(self, file, scope, pair):
+        sep = next((i for i, node in enumerate(pair) if node[0] == "=>"), None)
+        if not sep or sep == len(pair)-1:
+            raise ValueError()
+        field, refs = self.key(file, scope, pair[:sep])
+        return field, [pair[0], *pair[sep:]], refs
+
+
+def _route_inputs(file, methods, symbols):
+    """Attach a literal route merge only when its target field is unambiguous."""
+    if "prepareForValidation" not in methods:
+        return {}
+    _, body = methods["prepareForValidation"]
+    if [n[0] for n in body] != ["$this", "->", "merge", "(", ";"]:
+        return {}
+    args = body[3][2]
+    if len(args) != 1 or args[0][0] != "[":
+        return {}
+    result = {}
+    for pair in _split(args[0][2]):
+        try:
+            field, entry, refs = symbols.entry(file, methods, pair)
+        except ValueError:
+            return {}
+        result.pop(field, None)
+        if [x[0] for x in entry[2:]] != ["$this", "->", "route", "("]:
+            continue
+        key = entry[-1][2]
+        if len(key) == 1 and _literal(key[0][0]):
+            result[field] = [(file, entry[0][1]), *refs]
+    return result
+
+
+def _ternary(expr):
+    """One ordinary ternary, ignoring the question mark of null-safe access."""
+    marks = [i for i, t in enumerate(expr)
+             if t[0] == "?" and (i+1 == len(expr) or expr[i+1][0] != "->")]
+    colons = [i for i, t in enumerate(expr) if t[0] == ":"]
+    if len(marks) != 1 or len(colons) != 1 or not 0 < marks[0] < colons[0]-1 < len(expr)-2:
+        return None
+    return expr[marks[0]+1:colons[0]], expr[colons[0]+1:]
+
+
+def _common_literals(left, right):
+    """Keep only complete, identical directives, plus both arms' locations."""
+    def literals(arm):
+        if len(arm) != 1:
+            return {}
+        raw = [arm[0]] if arm[0][0] != "[" else [t for t in arm[0][2] if t[0] != ","]
+        if any(not _literal(t[0]) or "regex:" in _literal(t[0]) for t in raw):
+            return {}
+        return {name: line for text, line, _ in raw for name in _literal(text).split("|") if name}
+
+    a, b = literals(left), literals(right)
+    common = [key for key in a if key in b]
+    if "required" in common and "sometimes" in a.keys() | b.keys():
+        common.remove("required")
+    if not common:
+        return [], []
+    return [("'" + "|".join(common) + "'", left[0][1], None)], sorted(
+        {n for key in common for n in (a[key], b[key])})
+
+
+def _optional_prefix(params):
+    """Only a single default literal text argument with no supplied arguments."""
+    if not params:
+        return None
+    names = _names(params)
+    if names[0] == "string":
+        names = names[1:]
+    if (len(names) != 3 or not names[0].startswith("$") or names[1] != "="
+            or not re.fullmatch(r"""(?:'[a-zA-Z0-9_.]*'|"[a-zA-Z0-9_.]*")""", names[-1])):
+        raise ValueError()
+    return "{" + names[0] + "}", names[-1][1:-1]
+
+
+def _map_intersection(left, right):
+    """Unknown winners must still shadow earlier entries in a later array_merge."""
+    result = {}
+    for key in sorted(left.keys() | right.keys()):
+        a, b = left.get(key), right.get(key)
+        if not a or not b:
+            result[key] = None
+            continue
+        src, pair, chain, refs, scope = a
+        directives, _ = _common_literals(pair[2:], b[1][2:])
+        if not directives:
+            result[key] = None
+            continue
+        supported = [(src, pair[0][1]), (b[0], b[1][0][1])] + b[2] + b[3]
+        result[key] = src, pair[:2] + directives, chain, refs + supported, scope
+    return result
+
+
+def _request_map(index, file, methods, symbols, gap=None):
     """Resolve a bounded subset of PHP maps with last-key-wins and explicit removals."""
+    if gap is None:
+        gap = lambda *args: None
     budget = [96]
 
-    def resolve(expr, src, scope, path, chain):
+    def resolve(expr, src, scope, path, chain, variables, prefix):
         budget[0] -= 1
         if budget[0] < 0 or len(path) > 8 or not expr:
             raise ValueError()
-        names = [x[0] for x in expr]
+        def child(part):
+            return resolve(part, src, scope, path, chain, variables, prefix)
+
+        names = _names(expr)
+        arms = _ternary(expr)
+        if arms:
+            gap(src, expr[0][1], "conditional-map")
+            return _map_intersection(child(arms[0]), child(arms[1]))
         if names == ["["]:
             result = {}
             for pair in _split(expr[0][2]):
-                if len(pair) < 3 or pair[1][0] != "=>" or not _literal(pair[0][0]):
-                    raise ValueError()
-                result[_literal(pair[0][0])] = src, pair, chain
+                if prefix and pair[0][0].startswith('"' + prefix[0]):
+                    raw, line, _ = pair[0]
+                    key = prefix[1] + raw[len(prefix[0])+1:-1]
+                    if re.fullmatch(r"[a-zA-Z0-9_.]+", key):
+                        pair = [("'" + key + "'", line, None)] + pair[1:]
+                field, pair, refs = symbols.entry(src, scope, pair)
+                exprs = variables.get(pair[2][0], []) if len(pair) == 3 else pair[2:]
+                options = _ternary(exprs)
+                if options:
+                    gap(src, pair[0][1], "conditional-directives")
+                    common, lines = _common_literals(*options)
+                    refs.extend((src, n) for n in lines)
+                    pair = pair[:2] + common
+                result[field] = src, pair, chain, refs, scope
             return result
         if names == ["array_merge", "("]:
             result = {}
             for part in _split(expr[1][2]):
-                result.update(resolve(part, src, scope, path, chain))
+                result.update(child(part))
             return result
+        if "+" in names and names.count("+") == 1:
+            pivot = names.index("+")
+            # PHP array union preserves the left value on a collision.
+            return {**child(expr[pivot+1:]), **child(expr[:pivot])}
         if (len(names) != 4 or names[3] != "(" or expr[3][2]
-                or names[:2] not in (["$this", "->"], ["parent", "::"], ["self", "::"])):
+                or names[1] != "::" and names[:2] != ["$this", "->"]):
             raise ValueError()
-        name = names[2]
-        if names[0] == "parent":
-            found = [parent for parent, obj in index[src].values() if obj is scope]
-            if not found or not found[0]:
+        receiver, name = names[0], names[2]
+        if receiver == "parent" and scope.parent:
+            target, cls = _definition(index, src, scope, scope.parent, "class")
+        elif receiver == "static":
+            # A declaration candidate on the concrete owner only. Never pick an
+            # inherited or overridden method by guessing a runtime receiver.
+            if (scope is not methods or scope.kind != "class" or scope.abstract
+                    or name not in scope.static or scope.ambiguous
+                    or len(index.lookup.get(("class", scope.identity), ())) != 1):
                 raise ValueError()
-            target, cls = _definition(index, src, scope, found[0], "class")
-        elif name in methods:
-            target, cls = file, methods
+            gap(src, expr[0][1], "check-late-static-binding")
+            target, cls = src, scope
+        elif receiver not in ("$this", "self"):
+            candidates = index.lookup.get(("class", scope.resolve(receiver)), ())
+            if len(candidates) != 1 or scope.ambiguous:
+                raise ValueError()
+            target, cls = candidates[0]
+            if (cls.ambiguous or name not in cls.static
+                    or cls is not scope and (name in cls.private or name in cls.protected)):
+                raise ValueError()
         elif name in scope:
             target, cls = src, scope
+        elif receiver == "$this" and scope.kind == "trait" and name in methods:
+            target, cls = file, methods
         else:
-            candidates = [_definition(index, file, methods, trait, "trait") for trait in methods.traits]
+            candidates = [_definition(index, src, scope, trait, "trait") for trait in scope.traits]
             options = [(f, obj) for f, obj in candidates if name in obj]
             if len(options) != 1:
                 raise ValueError()
             target, cls = options[0]
-        if name not in cls or cls[name][0] or (target, name) in path:
+        if name not in cls or (target, name) in path:
             raise ValueError()
         return method(target, cls, name, path + [(target, name)], chain + [(src, expr[0][1])])
 
     def method(src, scope, name, path, chain):
-        body = scope[name][1]
+        params, body = scope[name]
+        default = _optional_prefix(params) if chain else None
+        if default and _contains(body, params[-3][0]):
+            raise ValueError()
+        if chain and "if" in _names(body) and "return" in _names(body) and "[" in _names(body):
+            paths = _branches(body)
+            gap(src, body[0][1], "conditional-helper-map")
+            result = {}
+            for field in sorted(set().union(*(set(m) for _, m in paths))):
+                entries = [m.get(field) for _, m in paths]
+                result[field] = ((src, entries[0], chain, [], scope)
+                                 if all(entries) and all(p == entries[0] for p in entries) else None)
+            return result
         # A preparatory branch may resolve the current entity. Never flatten
         # alternate returns, rule mutations or conditional return statements.
         offset = next((i for i, n in enumerate(body) if n[0] == "return"), None)
@@ -348,23 +618,23 @@ def _request_map(index, file, methods):
             var = value[0][0]
             if [x[0] for x in prefix[0][:2]] != [var, "="]:
                 raise ValueError()
-            result = resolve(prefix[0][2:], src, scope, path, chain)
+            result = resolve(prefix[0][2:], src, scope, path, chain, {}, default)
             for change in prefix[1:]:
                 if [n[0] for n in change] != ["unset", "("]:
                     raise ValueError()
                 for part in _split(change[1][2]):
-                    if [n[0] for n in part] != [var, "["] or len(part[1][2]) != 1:
+                    if [n[0] for n in part] != [var, "["]:
                         raise ValueError()
-                    field = _literal(part[1][2][0][0])
-                    if not field:
-                        raise ValueError()
+                    field, _ = symbols.key(src, scope, part[1][2])
                     result.pop(field, None)
             return result
         if any(len(p) < 3 or not p[0][0].startswith("$") or p[1][0] != "=" for p in prefix):
             raise ValueError()
-        return resolve(value, src, scope, path, chain)
+        variables = {statement[0][0]: statement[2:] for statement in prefix}
+        return resolve(value, src, scope, path, chain, variables, default)
 
-    return method(file, methods, "rules", [(file, "rules")], [])
+    result = method(file, methods, "rules", [(file, "rules")], [])
+    return {key: value for key, value in result.items() if value}
 
 
 def _contains(tokens, token):
@@ -428,26 +698,46 @@ def _conditional(tokens):
     return False
 
 
-def _callers(index, file, methods):
-    """Locate typed request parameters. A reference alone does not prove routing."""
-    result = []
-    for source, classes in index.items():
-        if source == file:
-            continue
-        for _, scope in classes.values():
-            for args, _ in scope.values():
-                for arg in _split(args):
-                    if (len(arg) == 2 and arg[1][0].startswith("$")
-                            and scope.resolve(arg[0][0]) == methods.identity):
+class PHPIndex(dict):
+    """Index typed consumers and class identities once per linked snapshot."""
+    def link(self):
+        self.symbols = _Constants(self)
+        self.references = {}
+        lookup = {}
+        for file, data in self.items():
+            for _, scope in data.values():
+                lookup.setdefault((scope.kind, scope.identity), []).append((file, scope))
+        self.lookup = lookup
+        declared = {ident for (kind, ident), items in lookup.items()
+                    if kind == "class" and any("rules" in m for _, m in items)}
+        if not declared:
+            return
+        for source, classes in self.items():
+            for _, scope in classes.values():
+                for args, _ in scope.values():
+                    for arg in _split(args):
+                        if len(arg) < 2 or len(arg) > 32 or not arg[-1][0].startswith("$"):
+                            continue
+                        tokens = [t[0] for t in arg[:-1]]
+                        local, line = "".join(tokens), arg[0][1]
+                        if scope.ambiguous or scope.resolve(local) not in declared:
+                            continue
+                        if not all((k == "\\") == (i % 2 == 1) for i, k in enumerate(reversed(tokens))):
+                            continue
                         try:
-                            _, resolved = _definition(index, source, scope, arg[0][0], "class")
+                            target, methods = _definition(self, source, scope, local, "class")
                         except ValueError:
                             continue
-                        if resolved is methods:
-                            result.append((source, arg[0][1]))
-                            if len(result) == 12:
-                                return result
-    return result
+                        refs = self.references.setdefault(id(methods), [])
+                        if source != target and len(refs) < 12:
+                            refs.append((source, line))
+
+
+def _detached(statement, var):
+    """Accept preparation of a separate value without reads or writes of the rule map."""
+    return (len(statement) >= 3 and statement[0][0].startswith("$") and statement[1][0] == "="
+            and not _contains(statement, var)
+            and all(t[0] not in ("=", "&", "return", "yield", "{", "$") for t in statement[2:]))
 
 
 def _branches(body):
@@ -475,11 +765,16 @@ def _branches(body):
             if budget[0] < 0:
                 raise ValueError()
             names = [n[0] for n in program[:5]]
+            if names[0] == ";":
+                program = program[1:]
+                continue
             if names[:3] == ["return", var, ";"]:
                 yield scope, mapping
                 return
             if names[:3] == ["if", "(", "{"]:
                 guard = [t[0] for t in program[1][2]]
+                if _contains(program[1][2], var):
+                    raise ValueError()
                 id_check = guard in (["$this", "->", "id"], ["$id", "=", "$this", "->", "id"])
                 yes, no = program[2][2], []
                 rest = program[3:]
@@ -496,6 +791,8 @@ def _branches(body):
                 raise ValueError()
             op, program = program[:end], program[end+1:]
             labels = [x[0] for x in op]
+            if _detached(op, var):
+                continue
             if labels == [var, "=", "array_merge", "("]:
                 args = list(_split(op[3][2]))
                 if (len(args) != 2 or [x[0] for x in args[0]] != [var]
@@ -517,8 +814,115 @@ def _branches(body):
     return list(visit(body[start+4:], pairs(body[start+2][2]), None))
 
 
-def _shared_rules(body, operation, gap):
-    paths = _branches(body)
+def _names(tokens):
+    return [node[0] for node in tokens]
+
+
+def _guarded_keys(methods, loop, target):
+    """Recognize a literal dispatch table adding missing rules for supplied inputs."""
+    source = loop[1][2]
+    if (len(source) != 8 or _names(source[:5]) != ["$this", "->", "all", "(", "as"]
+            or source[3][2] or source[6][0] != "=>" or not source[5][0].startswith("$")):
+        raise ValueError()
+    field = source[5][0]
+    statements = loop[2][2]
+    ignored = set()
+    while len(statements) > 3 and _names(statements[:3]) == ["if", "(", "{"]:
+        guard = _names(statements[1][2])
+        if (_names(statements[2][2]) != ["continue", ";"] or guard[:-1] not in
+                ([field, "=", "="], [field, "=", "=", "="]) or not _literal(guard[-1])):
+            raise ValueError()
+        ignored.add(_literal(guard[-1]))
+        statements = statements[3:]
+    if _names(statements) != ["if", "(", "{"]:
+        raise ValueError()
+    guard, update = statements[1][2], statements[2][2]
+    if (len(guard) != 9 or _names(guard[:7]) != ["isset", "(", "&", "&", "!", "$this", "->"]
+            or guard[8][0] != "(" or _names(guard[8][2]) != [field, ",", target]
+            or _names(update) != [target, "=", "$this", "->", "{", "(", ";"]
+            or _names(update[4][2]) != [field] or _names(update[5][2]) != [target]):
+        raise ValueError()
+    lookup = guard[1][2]
+    if (len(lookup) != 4 or _names(lookup[:2]) != ["self", "::"]
+            or lookup[3][0] != "[" or _names(lookup[3][2]) != [field]):
+        raise ValueError()
+    # Check the merge guard itself. A name suggesting deduplication is insufficient.
+    parameters, check = methods[guard[7][0]]
+    args = list(_split(parameters))
+    if len(args) != 2:
+        raise ValueError()
+    key, values = (part[-1][0] for part in args)
+    while _names(check[:3]) == ["if", "(", "{"]:
+        cond = _names(check[1][2])
+        if cond[:-1] != [key, "=", "=", "="] or not _literal(cond[-1]):
+            raise ValueError()
+        ignored.add(_literal(cond[-1]))
+        check = check[3:]
+    if (_names(check) != ["return", "array_key_exists", "(", ";"]
+            or _names(check[2][2]) != [key, ",", values]):
+        raise ValueError()
+    entries, _, _ = methods.constants[lookup[2][0]]
+    if _names(entries) != ["["]:
+        raise ValueError()
+    fields = {}
+    for pair in _split(entries[0][2]):
+        label = _literal(pair[0][0])
+        if not label or _names(pair[1:]) != ["=>", "true"] or label in fields or len(fields) >= 64:
+            raise ValueError()
+        if label not in ignored:
+            fields[label] = [pair[0][1], guard[0][1], update[0][1], check[0][1]]
+    return fields
+
+
+def _delegated_map(index, file, methods, body):
+    """Trace a simple pass-through accumulator and a bounded private method dispatch."""
+    call = body[-6:]
+    if (len(call) != 6 or _names(call[:3]) != ["return", "$this", "->"]
+            or _names(call[4:]) != ["(", ";"] or len(call[4][2]) != 1
+            or not call[4][2][0][0].startswith("$") or _contains(body[:-6], "return")):
+        raise ValueError()
+    src, scope = file, methods
+    name = call[3][0]
+    if name not in scope:
+        src, scope = _definition(index, file, methods, methods.parent, "class")
+    if scope.ambiguous or name not in scope:
+        raise ValueError()
+    params, wrapper = scope[name]
+    if (not params or len(wrapper) != 10 or not wrapper[0][0].startswith("$")
+            or _names(wrapper[1:7]) != ["=", params[-1][0], ";", "foreach", "(", "{"]
+            or _names(wrapper[7:]) != ["return", wrapper[0][0], ";"]):
+        raise ValueError()
+    fields = _guarded_keys(scope, wrapper[4:7], wrapper[0][0])
+    # Observe every possible local map before considering conditional additions.
+    local = body[:-6] + [call[0], call[4][2][0], call[-1]]
+    paths = _branches(local)
+    existing = {key for _, mapping in paths for key in mapping}
+    extra = []
+    for field, anchors in fields.items():
+        if field in existing or field not in scope or field not in scope.private or not _safe(field):
+            continue
+        args, block = scope[field]
+        statements = list(_split(block, ";"))
+        if (not args or len(statements) < 2 or len(list(_split(args))) != 1
+                or _names(statements[-1]) != ["return", args[-1][0]]
+                or not all(_detached(s, args[-1][0]) for s in statements[:-2])):
+            continue
+        write = statements[-2]
+        if (len(write) < 4 or _names(write[:3]) != [args[-1][0], "[", "="]
+                or len(write[1][2]) != 1 or _literal(write[1][2][0][0]) != field):
+            continue
+        # The handler is called only for present keys, never infer a requirement
+        # to supply this field. Keep only an explicit nullable directive.
+        for text, line, _ in _flatten(write[3:], None):
+            if text == "nullable":
+                pair = [write[1][2][0], write[2], ("'nullable'", line, None)]
+                extra.append((field, src, pair, [(file, call[0][1])],
+                              [(src, n) for n in anchors], scope))
+                break
+    return paths, extra, [(src, wrapper[0][1]), (src, wrapper[-3][1])]
+
+
+def _shared_rules(paths, operation, gap):
     result = {}
     for i, (scope, mapping) in enumerate(paths):
         for field, pair in mapping.items():
@@ -527,7 +931,10 @@ def _shared_rules(body, operation, gap):
                 result.setdefault((field, text), set()).add(i)
     scopes = {name: {i for i, (s, _) in enumerate(paths) if s == name} for name in ("create", "update")}
     for field in sorted(set().union(*(set(m) for _, m in paths))):
-        pairs = [m[field] for _, m in paths if field in m]
+        pairs = []
+        for _, mapping in paths:
+            if field in mapping and all(mapping[field] is not old for old in pairs):
+                pairs.append(mapping[field])
         present = {i for i, (_, m) in enumerate(paths) if field in m}
         if len(present) == len(paths):
             scope = operation
@@ -544,11 +951,18 @@ def _shared_rules(body, operation, gap):
         if any(any(t == "sometimes" for t, _, _ in _flatten(p[2:], None)) for p in pairs) and "required" in common:
             common.remove("required")
         gap(pairs[0][0][1])
-        yield field, pairs[0][:2] + [("'" + "|".join(common) + "'", pairs[0][0][1], None)], scope, [
-            p[0][1] for p in pairs[1:]]
+        for text in common:
+            if text.partition(":")[0] not in ("required", "nullable", "unique", "in", "min", "max"):
+                continue
+            # Keep unit/presence modifiers while anchoring only this directive.
+            modifiers = [k for k in common if k in ("numeric", "string", "integer", "decimal", "sometimes")]
+            combined = "|".join(modifiers + [text])
+            refs = sorted({n for p in pairs for term, n, _ in _flatten(p[2:], None) if term == text})
+            yield field, pairs[0][:2] + [("'" + combined + "'", pairs[0][0][1], None)], scope, refs
 
 
 def php_rules(index, file, action, gap):
+    symbols = index.symbols
     for owner, (parent, methods) in index[file].items():
         if methods.kind != "class":
             continue
@@ -558,19 +972,29 @@ def php_rules(index, file, action, gap):
             continue
         _, body = methods["rules"]
         try:
-            mapping = _request_map(index, file, methods)
-            items = [(key, src, pair, chain, action(owner), []) for key, (src, pair, chain) in mapping.items()]
+            mapping = _request_map(index, file, methods, symbols, gap)
+            items = [(key, src, pair, chain, action(owner), refs, owner_scope)
+                     for key, (src, pair, chain, refs, owner_scope) in mapping.items()]
         except ValueError:
             gap(file, body[0][1], "dynamic-request")
             try:
-                items = [(field, file, pair, [], scope, refs)
+                delegated, linked = [], []
+                if len(body) >= 6 and _names(body[-6:-3]) == ["return", "$this", "->"]:
+                    paths, delegated, linked = _delegated_map(index, file, methods, body)
+                    gap(file, body[-6][1], "input-dependent-dispatch")
+                else:
+                    paths = _branches(body)
+                items = [(field, file, pair, [], scope, [(file, n) for n in refs] + linked, methods)
                          for field, pair, scope, refs in _shared_rules(
-                             body, action(owner), lambda line: gap(file, line, "check-branch-scope"))]
-            except ValueError:
+                             paths, action(owner), lambda line: gap(file, line, "check-branch-scope"))]
+                items += [(key, src, pair, chain, action(owner), refs, owner_scope)
+                          for key, src, pair, chain, refs, owner_scope in delegated]
+            except (ValueError, KeyError):
                 continue
 
-        usage = _callers(index, file, methods)
+        usage = index.references.get(id(methods), [])
         string_fields = _string_inputs(methods)
+        routes = _route_inputs(file, methods, symbols)
 
         def resolve(name, supplied):
             candidates = [(file, methods[name])] if name in methods else [
@@ -585,36 +1009,37 @@ def php_rules(index, file, action, gap):
                     return
             gap(file, body[0][1], "dynamic-helper")
 
-        for field, definition, pair, chain, operation, refs in items:
+        for field, definition, pair, chain, operation, refs, owner_scope in items:
             contact = field in ("phone", "address", "email", "mobile")
             flag = re.fullmatch(r"(?:default|use|has|is)_(?:email|phone|address|mobile)", field)
             if not (contact or flag or
                     all(k == "*" or _safe(k) for k in field.split(".")) and len(field) <= 128):
                 continue
-            evidence = set(chain[1:]) | {(file, n) for n in refs}
-            if chain:
+            evidence = set(chain[1:]) | set(refs) | set(routes.get(field, []))
+            if chain and definition == file:
+                evidence.add(chain[0])
+                chain = []
+            elif chain:
                 evidence.add((definition, pair[0][1]))
 
             def enum(tokens):
                 if len(tokens) != 5 or [x[0] for x in tokens[1::2]] != ["::", "->"] or tokens[4][0] != "name":
                     return None
                 try:
-                    origin, member = _definition(index, file, methods, tokens[0][0], "enum")
+                    origin, member = _definition(index, definition, owner_scope, tokens[0][0], "enum")
                     case = tokens[2][0]
                     if case in member.cases:
-                        evidence.add((origin, member.cases[case]))
-                        return case
+                        return case, (origin, member.cases[case])
                 except ValueError:
                     pass
                 return None
 
             def limit(owner_name, constant):
                 try:
-                    src, cls = _definition(index, file, methods, owner_name, "class")
-                    raw, n, _ = cls.constants[constant]
-                    if re.fullmatch(r"[0-9]{1,12}", raw):
-                        evidence.add((src, n))
-                        return raw
+                    expr = [(owner_name,), ("::",), (constant,)]
+                    raw, links = symbols.lookup(definition, owner_scope, expr)
+                    if re.fullmatch(r"0|[1-9][0-9]{0,11}", raw):
+                        return raw, links
                 except (ValueError, KeyError):
                     pass
                 return None
@@ -624,10 +1049,11 @@ def php_rules(index, file, action, gap):
                 pieces = _format_update(pair[2:])
                 if pieces:
                     gap(definition, pair[0][1], "check-unique-exception")
-            if not pieces or _conditional(pair[2:]):
+            if not pieces or _conditional(pair[2:]) or _static_prefix(pair[2:]):
                 gap(definition, pair[0][1], "dynamic-rule")
             kinds = {x[0] for x in pieces}
-            for text, line, src in pieces:
+            for text, line, src, *extra in pieces:
+                refs = evidence.union(*extra)
                 kind, _, arg = text.partition(":")
                 if kind in ("required", "nullable") and not arg:
                     if kind == "required" and "sometimes" in kinds:
@@ -640,7 +1066,7 @@ def php_rules(index, file, action, gap):
                     if "string" in kinds:
                         kind += "_length"
                     elif field in string_fields and kinds.isdisjoint({"numeric", "integer", "file", "array"}):
-                        evidence.add((file, string_fields[field]))
+                        refs.add((file, string_fields[field]))
                         gap(file, string_fields[field], "check-conversion-scope")
                         kind += "_length"
                     elif not kinds.intersection({"integer", "numeric", "decimal"}):
@@ -651,7 +1077,6 @@ def php_rules(index, file, action, gap):
                     kind, value = "choices", arg.split(",")
                 else:
                     continue
-                refs = set(evidence)
                 if src or line != pair[0][1]:
                     refs.add((src or definition, line))
                 yield dict(owner=owner, field=field, line=chain[0][1] if chain else pair[0][1],
