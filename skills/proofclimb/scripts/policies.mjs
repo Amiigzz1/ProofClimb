@@ -1,15 +1,14 @@
 // Mine evidence for review. A candidate never approves its own expectation.
-import { lstatSync,realpathSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { scanAtlas,digest,need } from './atlas-scan.mjs'
+import { digest,need } from './atlas-scan.mjs'
 import { docs,tests } from './research.mjs'
-import { limits,operations } from './operations.mjs'
+import { operations } from './operations.mjs'
 
 const kinds={
   restore:/\b(?:restor(?:e[ds]?|ing|ation)|undelet\w*|recover\w*|reinstate\w*|untrash\w*|unarchive\w*|reopen\w*)\b|استرجاع|استعاد|يستعيد|إعادة فتح/u,
   transfer:/\b(?:mov(?:e[sd]?|ing)|transfer\w*|reassign\w*|relocat\w*|migrat\w*|chang(?:e[sd]?|ing) (?:the )?owner|new owner|ownership|merge[ds]?|drag and drop)\b|نقل|تحويل|تغيير المالك|إعادة تعيين|دمج/u,
   delete:/\b(?:delet\w*|remov\w*|destroy\w*|purg\w*|trash\w*|eras\w*|discard\w*|database missing)\b|حذف|إزال|يمسح/u,
-  update:/\b(?:updat\w*|edit(?:s|ing|ed)?|patch\w*|modif\w*|chang(?:e[sd]?|ing)|overwrite\w*|renam\w*|replac\w*|recalculat\w*)\b|تعديل|تحديث|تغيير/u
+  update:/\b(?:updat\w*|edit(?:s|ing|ed)?|patch\w*|modif\w*|chang(?:e[sd]?|ing)|unchanged|overwrite\w*|renam\w*|replac\w*|recalculat\w*)\b|تعديل|تحديث|تغيير/u
 }
 const forbidden=/\b(?:cannot|can't|must not|must never|not allowed|may not|can no longer|should not|never|forbid\w*|disallow\w*|prohibit\w*|prevent\w*|reject\w*|denied|disabled|not permitted|fails? to|does not|do not|won't|shouldn't|unable to)\b|لا (?:يجب|يمكن|يجوز|يسمح)|ممنوع|يمنع/u
 const positive=/\b(?:can|may|must|should|shall|allow\w*|enable\w*|always|required|only|permitted|supports?)\b|يجب|يسمح|يمكن|لازم/u
@@ -28,6 +27,9 @@ function terms(text) {
 }
 function match(text) {
   const list=Object.keys(kinds).filter(k=>kinds[k].test(text))
+  if(list.includes('restore') && list.includes('delete') && /\b(?:soft delet\w*|un delete|from trash)\b/.test(text) &&
+     !/\b(?:delete or restore|delete and restore|both delete|restore or delete|restore and delete)\b/.test(text))
+    return list.filter(k=>k!=='delete')
   if(list.includes('transfer') && !/updat|edit|modif|تعديل|تحديث/.test(text))return list.filter(k=>k!=='update')
   return list
 }
@@ -45,19 +47,27 @@ function evidence(file,source,add,gap){
       lines=rows.map(({commit,subject})=>({commit,raw:subject}))
     }catch{return gap('invalid-history')}
   }else lines=source.split(/\r?\n/).map(raw=>({raw}))
-  let section,context,testTitle
+  let section,context,testTitle,fence
   for(const [idx,{raw,commit}] of lines.entries()){
     const line=idx+1
     if(!raw.trim())continue
+    if(type!=='test'){
+      const marker=/^\s*(\x60{3,}|~{3,})/.exec(raw)?.[1]
+      if(marker && (!fence || marker.startsWith(fence))){fence=fence?null:marker;continue}
+      if(fence)continue
+    }
     if(raw.length>1200){gap('skipped-line');continue}
-    const snippet=raw.replace(/\[[^\]\r\n]{0,160}\]\(https?:\/\/[^)\s]+\)/gi,'[link]').trim()
-    if(privateLine.test(snippet)){gap('skipped-line');continue}
+    const snippet=raw.replace(/\s+by\s+\[@[\w.-]+\]\(https:\/\/github\.com\/[^)]+\)\s+in\s+https:\/\/github\.com\/\S+\s*$/i,'').replace(/\[[^\]\r\n]{0,160}\]\(https?:\/\/[^)\s]+\)/gi,'[link]').replace(/\s+by\s+@[\w.-]+\s+in\s+https:\/\/github\.com\/\S+\s*$/i,'').trim()
+    // Keep descriptive test identifiers, retaining all other private-line checks.
+    const title=type==='test' && /^(?:(?:public|private|protected|async|static)\s+)*(?:function|def)\s+(test_\w+)\s*\(/.exec(snippet)
+    const check=title?snippet.replace(title[1],title[1].split('_').join(' ')):snippet
+    if(privateLine.test(check)){gap('skipped-line');continue}
     const text=words(snippet)
     if(!text)continue
     const head=/^#{1,6}\s/.test(snippet)
     if(head)section={line,text}
     if(type==='test' && /^(?:\/\/|#|\/\*|\*)/.test(snippet))continue
-    const assertion=type==='test' && assertLine.test(snippet)
+    const assertion=type==='test' && assertLine.test(snippet.replace(/(['"]).*?\1/g,''))
     const definition=type==='test' && /(?:\b(?:def|function|it|describe|test)\s*[(\w]|\btest[_A-Z])/.test(snippet)
     if(definition){context=null;testTitle=null}
     // Values inside assertions can name other operations. Prefer the
@@ -71,6 +81,19 @@ function evidence(file,source,add,gap){
     if(inherited)found=match(parent.text)
     if(!found.length || (type==='test' && !assertion))continue
     if(definition)testTitle={line,text}
+    // If only the test title supplied the action, avoid treating a setup
+    // assertion as its outcome when that action is still ahead.
+    if(type==='test' && inherited && !context && parent===testTitle){
+      let setup=false
+      for(const later of lines.slice(idx+1,idx+17)){
+        if(later.raw.length>1200 || /\b(?:def|function|it|test|describe)\s*[(\w]/.test(later.raw))break
+        const call=/(?:->|\.|::)(\w+)\s*\(/g
+        for(const token of later.raw.matchAll(call)){
+          if(!/^assert/i.test(token[1]) && match(words(token[1])).some(k=>found.includes(k)))setup=true
+        }
+      }
+      if(setup)continue
+    }
     const modality=forbidden.test(subject)?'restrict':positive.test(subject)?'permit-or-require':
       type==='test'?'example':type==='history'?'change':'description'
     const topic=terms(inherited?parent.text:text)
@@ -85,18 +108,16 @@ function evidence(file,source,add,gap){
   }
 }
 
-export function policies(dir) {
-  need(typeof dir==='string' && dir && lstatSync(dir).isDirectory(),'policies ROOT')
+export function collect(dir) {
   const candidates=[],reached=new Set(),skips=new Map()
-  const scan=scanAtlas(realpathSync.native(dir),limits,({file},source)=>{
+  const impl=operations(dir,(file,source)=>{
     if(candidates.length>=4000){reached.add('candidates');return}
     evidence(file,source,item=>{
       if(candidates.length<4000)candidates.push(item)
       else reached.add('candidates')
     },reason=>skips.set(reason,(skips.get(reason)||0)+1))
   })
-  const impl=operations(dir)
-  need(scan.revision===impl.revision,'Source changed during analysis')
+  const {revision,scanned,skipped}=impl
   const index=new Map()
   for(const s of impl.sites){
     const tokens=terms([s.receiver,s.model,s.handler,s.method,...s.fields].filter(Boolean).join(' '))
@@ -120,11 +141,14 @@ export function policies(dir) {
     g[c.modality==='restrict'?'restrict':'positive'].push(c.id)
   }
   const conflicts=[...groups.values()].filter(g=>g.restrict.length && g.positive.length)
-  return {...scan,reached:[...new Set([...scan.reached,...impl.reached,...reached])],
+  const policy={revision,scanned,skipped,reached:[...new Set([...impl.reached,...reached])],
     status:'review',candidates,conflicts,skips:Object.fromEntries(skips),sourceGaps:impl.gaps,
     limits:['Topics and polarity are retrieval hints. Check scope, precedence, language and applicable version before using judge.',
       'Examples, history and comments cannot approve policy. Suggested sites are lexical overlap, never execution evidence.']}
+  return {impl,policy}
 }
+
+export function policies(dir){return collect(dir).policy}
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
   try {need(process.argv.length===3,'policies ROOT');console.log(JSON.stringify(policies(process.argv[2])))}
   catch {console.log(JSON.stringify({decision:'review',error:'Supply policies ROOT for a stable readable project directory.'}));process.exitCode=2}

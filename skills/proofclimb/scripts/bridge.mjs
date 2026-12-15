@@ -52,7 +52,7 @@ function options(args) {
 // Collapse paired delimiters, so inner commas and words in comments or literals
 // cannot turn into call sites. Unsupported syntax is a gap, never executable code.
 const close = new Map([['(',')'],['[',']'],['{','}']])
-export function lex(source, php) {
+export function lex(source, php, sqlStructure=false) {
   const tokens = [], stack = []
   let group = tokens, line = 1, count = 0
   const pattern = /\s+|\/\/[^\n\r]*|\/\*[\s\S]*?(?:\*\/|$)|\\?[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*|\$\w+|\d+|\.\.\.|->|::|=>|\?\.|===?|!==?|>=|<=|./gy
@@ -87,6 +87,9 @@ export function lex(source, php) {
       line += content.split('\n').length - 1
       pattern.lastIndex = i + 1
       token.v = ''
+      if(sqlStructure && php && v==='"' && content.length<=1024 &&
+         /^\s*(?:UPDATE|DELETE\s+FROM)\s/i.test(content) && content.includes('$'))
+        token.sql=content.replace(/\$\w+/g,'dynamic_value')
       if (!regex && content.length <= 1024 && !content.includes('\\') &&
           !(php && v === '"' && content.includes('$'))) {
         token.s = content

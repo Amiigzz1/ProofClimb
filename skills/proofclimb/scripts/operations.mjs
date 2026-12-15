@@ -22,14 +22,16 @@ function entries(node,php) {
 const prefix = /^(?:handle|on|do|use|run|perform|confirm|submit|execute)(?=[A-Z_])/
 function action(raw) {
   if(/^use[A-Z].*(?:Mutation|Query|Hook)$/.test(raw))return
-  const name=raw.replace(prefix,'').replace(/^_/,'').replace(/^[A-Z]/,c=>c.toLowerCase())
+  if(raw==='del' || raw==='detach')return 'delete'
+  const name=raw.replace(/^[a-z]{2,12}_(?=(?:update|delete|untrash|restore|move|transfer)_)/,'').replace(prefix,'').replace(/^_/,'').replace(/^[A-Z]/,c=>c.toLowerCase())
   if(/^(?:restore|undelete|untrash|recover|unarchive|reinstate)(?:$|[A-Z_])/.test(name) ||
     /^(?:restore|undelete|untrash|recover|unarchive|reinstate)$/i.test(name))return 'restore'
+  if(/^sync[A-Z]\w*To(?:Another|New|Target|Destination)[A-Z]/.test(name))return 'transfer'
   if(/^(?:move|transfer|reassign|relocate|redistribute|changeOwner|assignOwner|switchOwner)(?:$|[A-Z_])/.test(name))return 'transfer'
   if(/^(?:delete|remove|destroy|erase|trash|purge|forceDelete|forceDestroy|softDelete|findOneAndDelete|findByIdAndDelete|findOneAndRemove|findByIdAndRemove)(?:$|[A-Z_])/.test(name))return 'delete'
   if(/^(?:update|edit|patch|put|modify|replace|upsert|findOneAndUpdate|findByIdAndUpdate|findOneAndReplace|increment|decrement|updateOrCreate)(?:$|[A-Z_])/.test(name))return 'update'
 }
-const transferField=/^(?:(?:new|to|from|destination|source|target)_?(?:owner|assignee|location|warehouse|team|account|user|project|group|board|branch|department|folder)|owner|assignee|assigned_?to|supervisor|warehouse|location)_?(?:id)?$/i
+const transferField=/^(?:(?:new|to|from|destination|source|target)_?(?:owner|assignee|location|warehouse|team|account|user|project|group|board|branch|department|folder)|owner|assignee|assigned_?to|supervisor|warehouse|location|forum|current_?team)_?(?:id)?$/i
 function infer(kind, pairs) {
   const fields=names(pairs.map(([k])=>k))
   const lower=new Set(fields.map(x=>x.toLowerCase()))
@@ -42,6 +44,9 @@ function infer(kind, pairs) {
       if(['true','1'].includes(v) || /^(?:now|current_timestamp|new)$/i.test(deletion[1][0]?.v)){
         kind='delete';reason='set-marker'
       }
+    }else if(pairs.some(([k,v])=>transferField.test(k) && v[0]?.v.toLowerCase()==='null') &&
+      pairs.every(([k,v])=>!transferField.test(k) || v[0]?.v.toLowerCase()==='null')){
+      reason='clear-assignment'
     }else if(fields.some(k=>/^old_?\w+/i.test(k) && lower.has(k.replace(/^old_?/i,'').toLowerCase()) &&
       /(?:id|owner|assignee|location|team|category|warehouse)$/i.test(k)) ||
       fields.some(k=>transferField.test(k)) ||
@@ -58,7 +63,7 @@ function sqlInput(a,php) {
   const parts=split(a,joiner)
   if(parts.length>256)return
   return parts.map(part=>literal(part) ?? '?').join('').replace(
-    /^(\s*(?:update|delete\s+from)\s+["\x60]?)\?(\w+)/i,'$1dynamic_$2')
+    /^(\s*(?:update|delete\s+from)\s+["\x60]?)\?(\w+)/i,'$1dynamic_$2').replace(/^(\s*(?:update|delete\s+from)\s+["\x60])\?(?=["\x60])/i,'$1dynamic_table').replace(/^(\s*(?:update|delete\s+from)\s+)\?(?=\s|$)/i,'$1dynamic_table')
 }
 function sqlChange(text) {
   if(typeof text!=='string')return
@@ -94,19 +99,26 @@ export function extractOperations(file,source,emit,gap) {
   const php=/\.php$/i.test(file)
   if(php && !/^\s*<\?php\b/i.test(source))return gap('php-template')
   let nodes
-  try {nodes=lex(source,php)} catch {return gap('syntax-or-limit')}
+  try {nodes=lex(source,php,true)} catch {return gap('syntax-or-limit')}
   const stack=php?(/\b(?:Illuminate\\|DB::|Route::|extends\s+(?:Model|Controller)\b|Eloquent\b)/.test(source) ||
     /(?:^|\/)(?:app\/(?:Models|Http|Services)|routes)\//.test(file)?'laravel':'php'):
     (/\.[jt]sx$/i.test(file) || /\b(?:from\s*['"]react['"]|React\.)/.test(source)?'react':'node')
   let remaining=400000,stopped=false
-  function walk(list,scope) {
-    const inner=new Map(), values=new Map(),writes=new Map()
+  function walk(list,scope,writes=new Map()) {
+    const inner=new Map(), values=new Map(),sqlVars=new Map()
     let statement=0
     for(let i=0;i<list.length;i++){
       if(stopped)return
       const node=list[i], name=node.v, prev=list[i-1]?.v, next=list[i+1], call=next?.v==='('
       if(name===';')statement=i+1
-      if(node.children){walk(node.children,inner.get(node) ?? scope); continue}
+      if(node.children){
+        // Track possible writes through conditional blocks and calls inside
+        // conditions. Do not carry receiver state between function bodies.
+        const branch=(name==='(' && ['if','while','elseif'].includes(prev)) ||
+          (name==='{' && (prev==='else' || prev==='(' && ['if','elseif','while'].includes(list[i-2]?.v)))
+        walk(node.children,inner.get(node) ?? scope,branch && !inner.has(node)?writes:undefined)
+        continue
+      }
       if(!safe(name))continue
       if(next?.v==='='){
         const rhs=list[i+2]
@@ -116,7 +128,16 @@ export function extractOperations(file,source,emit,gap) {
             if(!writes.has(key))writes.set(key,new Map())
             writes.get(key).set(name,[rhs || {v:''}])
           }
-        }else values.set(name,rhs)
+        }else{
+          values.set(name,rhs)
+          sqlVars.delete(name)
+          if(rhs?.sql || /^\s*(?:update|delete\s+from)\s/i.test(rhs?.s || '')){
+            const expr=list.slice(i+2,i+258)
+            const end=expr.findIndex(n=>n.v===';')
+            const sql=rhs.sql ?? sqlInput(end<0?expr:expr.slice(0,end),php) ?? rhs.s
+            sqlVars.set(name,sql)
+          }
+        }
       }
       if(next?.v==='=' && !member(prev)){
         const arrow=list.slice(i+2,i+10).findIndex(n=>n.v==='=>')
@@ -133,9 +154,9 @@ export function extractOperations(file,source,emit,gap) {
       if(['if','for','while','catch','function','switch','array','isset','new'].includes(name))continue
       const here={file,line:node.line,stack,...scope,method:name,...(receiver?{receiver}:{})}
       const val=a=>a?.length===1 ? values.get(a[0].v) ?? a[0] : undefined
-      if(/^(?:exec|execute|query|prepare|run|statement|mysqli_query|pg_query|raw|update|delete)$/i.test(name)){
+      if(/^(?:exec|execute|query|sql_query|prepare|run|statement|mysqli_query|pg_query|raw|update|delete)$/i.test(name)){
         const stmt=args[/^(?:mysqli_query|pg_query)$/.test(name) && args.length>1?1:0]
-        const sql=sqlChange(val(stmt)?.s ?? sqlInput(stmt,php))
+        const sql=sqlChange((stmt?.length===1?sqlVars.get(stmt[0].v):undefined) ?? val(stmt)?.sql ?? val(stmt)?.s ?? sqlInput(stmt,php))
         if(sql){emit({...here,...sql});continue}
       }
       const wire=endpoint(name,args,php,receiver)
@@ -157,8 +178,15 @@ export function extractOperations(file,source,emit,gap) {
       const model=target && (literal(target.children) ??
         (target.children?.[1]?.v==='::' && target.children[2]?.v==='TABLE'?target.children[0].v:undefined))
       let kind=net?verbKind(wire.verb,wire.path):action(name)
+      if(!php && name==='assign' && receiver==='Object' && args.length>=2 &&
+         args[0].length===1 && safe(args[0][0].v)){
+        const key=args[0][0].v
+        if(!writes.has(key))writes.set(key,new Map())
+        for(const [field,value] of entries(val(args[1]),false))writes.get(key).set(field,value)
+      }
       const save=/^save(?:OrFail|Quietly)?$/.test(name)
-      if(!kind && save && writes.has(receiver))kind='update'
+      const chain=save && member(prev) && list[i-2]?.v==='(' && /^(?:forceFill|fill)$/.test(list[i-3]?.v)
+      if(!kind && save && (writes.has(receiver) || chain))kind='update'
       if(!kind && save && scope.handler && action(scope.handler)==='update' &&
         (receiver || member(prev)) && args.length>=2 && args.slice(1).some(a=>safe(a[0]?.v)))kind='update'
       const setter=/^set(?:[A-Z]\w*)?(?:Fields|Attributes|Properties|Values)$/.test(name)
@@ -180,11 +208,22 @@ export function extractOperations(file,source,emit,gap) {
       if(nested)remaining-=val(nested)?.children?.length || 0
       if(remaining<0){stopped=true;gap('work-limit');return}
       const pairs=nested?entries(val(nested),php):shape
+      if(chain)pairs.push(...entries(list[i-2].children[0],php))
       if(writes.has(receiver) && /^(?:save|update)/.test(name)){
         pairs.push(...writes.get(receiver))
         writes.delete(receiver)
       }
       const inferred=infer(kind,pairs)
+      if(inferred.kind==='update' && !pairs.length && model && scope.handler &&
+        action(scope.handler)==='transfer' && args.length===1 && safe(args[0]?.[0]?.v)){
+        inferred.kind='transfer'
+        inferred.reason='transfer-context'
+      }
+      if(inferred.kind==='update' && scope.handler && action(scope.handler)==='restore' &&
+        inferred.fields.some(f=>/(?:^|_)(?:state|status|archived|deleted)$/i.test(f))){
+        inferred.kind='restore'
+        inferred.reason='restore-context'
+      }
       const layer=net?'request':stack==='react'?'ui':(receiver||member(prev))?'member':'call'
       emit({...here,...inferred,layer,...(net?wire:{}),...(safe(model)?{model}:{})})
     }
@@ -198,10 +237,11 @@ const checks={
   transfer:['compare old and new readers','check historical attribution','conserve counts and amounts'],
   restore:['check restored visibility','recheck dependent rows','prevent duplicate notifications']
 }
-export function operations(dir) {
+export function operations(dir, visit) {
   need(typeof dir==='string' && dir && lstatSync(dir).isDirectory(),'operations ROOT')
   const sites=[],gaps=[],caps=new Set(),stacks={},seen=new Map()
   const scan=scanAtlas(realpathSync.native(dir),limits,({file,hash},source)=>{
+    visit?.(file,source)
     if(sites.length>=4000){caps.add('sites');return}
     if(tests.test(file) || docs.test(file) || !/\.(?:php|[cm]?[jt]sx?)$/i.test(file) || /\.blade\.php$/i.test(file))return
     function emit(item){
