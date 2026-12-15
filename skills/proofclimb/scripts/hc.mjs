@@ -23,6 +23,7 @@ const usage = [
   'Specify   spec CONTRACT.json [ROOT RUN]',
   'Schedule  dispatch ROOT RUN [--parallel N] [--task ID] [--link ID OTHER]... [--ar]',
   'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
+  'Observe   observations FILE.json (hypotheses only)',
   'Compare   compare METRICS.json (paired custom measurements only)',
   'Bridge    bridge ROOT [--path /api/orders/{id}] [--method GET] [--api-prefix /api] [--limit N]',
   'Infer     infer ROOT POLICY [--keep PATHS ACTIONS] [--examples FILE] [--policy]',
@@ -318,7 +319,7 @@ try {
   } else {
     const search = ['find', 'impact'].includes(command)
     const team = ['team','adapt'].includes(command)
-    need(search || team || ['dispatch','recall','compare','bridge','contrast','continuity','restore','infer','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
+    need(search || team || ['dispatch','recall','compare','observations','bridge','contrast','continuity','restore','infer','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
     const target = join(dir, (search ? 'research' : team ? 'team' : command) + '.mjs')
     const child = spawnSync(process.execPath, [target, ...(search || team ? [command] : []), ...args], { stdio: 'inherit', windowsHide:true })
     if (child.error) throw child.error

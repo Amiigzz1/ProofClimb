@@ -151,6 +151,8 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 [استخراج مسارات العمل ومطابقة البيانات](skills/proofclimb/references/workflow-checks.md) بيضيف اختبارات للخطة وبيتابع تغيّر الحالة ويكشف التكرار واختلاف الترتيب. جرّب `node examples/continuity/workflow-check.mjs`.
 
+[الاختبار من غير نموذج مرجعي](skills/proofclimb/references/adaptive.md) بيقارن طرق مختلفة لتنفيذ نفس العملية، ويراجع الفروق اللي بتتكرر، ويحدد إمتى يوسّع البحث وإمتى يقف حسب الدليل والميزانية. جرّب `node examples/continuity/adaptive.mjs`.
+
 [ترتيب الأحداث والأولويات](skills/proofclimb/references/chronology.md) بيساعدك تراجع الحالة المحفوظة وتقارن قرارات لاحقة وتختبر كسر التعادل بعد نقل سجل. جرّب `node examples/continuity/chronology.mjs`.
 
 لو المشكلة بتظهر بعد تكرار عملية أو نقلها بين أشخاص أو إلغائها بعد تجديد، جرّب `node examples/continuity/temporal.mjs`. [فحص تتابع العمليات والمهل](skills/proofclimb/references/temporal.md) بيربط الاستجابة بصاحبها وبيسيب الالتزامات المعلّقة للمراجعة. شغّل الخطط القديمة جنب الدراسة الجديدة.
