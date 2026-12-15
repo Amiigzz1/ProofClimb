@@ -16,11 +16,13 @@ from rule_witness import php_signals, python_signals, same_subject
 
 
 def _name(expr):
-    if isinstance(expr, ast.Name):
-        return expr.id
-    if isinstance(expr, ast.Attribute):
-        return _name(expr.value) + "." + expr.attr
-    return ""
+    parts = []
+    while isinstance(expr, ast.Attribute):
+        if len(parts) >= 64:
+            return ""
+        parts.append(expr.attr)
+        expr = expr.value
+    return ".".join([expr.id, *reversed(parts)]) if isinstance(expr, ast.Name) else ""
 
 
 def _leaf(expr):
@@ -63,10 +65,39 @@ class _Modules(dict):
             self.paths[".".join(parts[i:])].append(path)
 
 
+def _writes(body):
+    """Track local writes including conditional assignments, excluding inner scopes."""
+    stack = list(body)
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield item.name, False
+        elif isinstance(item, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
+            targets = item.targets if isinstance(item, (ast.Assign, ast.Delete)) else [item.target]
+            for target in targets:
+                if isinstance(target, (ast.Attribute, ast.Subscript)):
+                    yield _name(target.value).split(".")[0], True
+                else:
+                    for part in ast.walk(target):
+                        if isinstance(part, ast.Name):
+                            yield part.id, isinstance(item, (ast.Delete, ast.AugAssign))
+        elif isinstance(item, ast.Expr):
+            if isinstance(item.value, ast.Call) and isinstance(item.value.func, ast.Attribute):
+                yield _name(item.value.func.value).split(".")[0], True
+        else:
+            stack.extend(n for n in ast.iter_child_nodes(item) if isinstance(n, (ast.stmt, ast.ExceptHandler)))
+
+
 def _parse_python(file, source):
     tree = ast.parse(source)
     info = {"constants": dict(_assignments(tree)), "imports": {}, "owners": [], "classes": {}}
     info["lines"] = {}
+    info["rebound"] = set()
+    seen = set()
+    for name, changed in _writes(tree.body):
+        if changed or name in seen:
+            info["rebound"].add(name)
+        seen.add(name)
     info["helpers"] = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     for item in tree.body:
         if isinstance(item, ast.ImportFrom):
@@ -84,8 +115,8 @@ def _parse_python(file, source):
                 info["lines"][name.asname or name.name.split(".")[0]] = item.lineno
         if isinstance(item, ast.ClassDef):
             info["classes"][item.name] = item
-            if any(isinstance(value, ast.Call) and _is_field(value)
-                   for _, value in _assignments(item)):
+            if item.bases or any(isinstance(value, ast.Call) and _is_field(value)
+                                 for _, value in _assignments(item)):
                 info["owners"].append(item)
     info["bindings"] = set().union(info["constants"], info["imports"], info["helpers"], info["classes"])
     return info
@@ -223,6 +254,36 @@ def _value(index, file, expr, proof, depth=0, budget=None):
         if type(expr.value) is float and not math.isfinite(expr.value):
             return None
         return expr.value
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv)):
+        a, b = (_value(index, file, side, proof, depth+1, budget) for side in (expr.left, expr.right))
+        if isinstance(expr.op, ast.Add) and type(a) is type(b) is str and len(a) + len(b) <= 96:
+            return a + b
+        if type(a) is not int or type(b) is not int or max(a.bit_length(), b.bit_length()) > 53:
+            return None
+        if isinstance(expr.op, ast.FloorDiv):
+            return a // b if b else None
+        result = a + b if isinstance(expr.op, ast.Add) else a - b if isinstance(expr.op, ast.Sub) else a * b
+        return result if result.bit_length() <= 53 else None
+    if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Constant):
+        # Static key on a literal module mapping. Unpacking or a second
+        # definition could change the answer, so require one exact binding.
+        key = expr.slice.value
+        src, attr = _import_target(index, file, _name(expr.value), proof)
+        data = index[src]["constants"].get(attr) if src else None
+        if not (type(key) is str and isinstance(data, ast.Dict) and len(data.keys) <= 128 and
+                all(isinstance(k, ast.Constant) and type(k.value) is str for k in data.keys)):
+            return None
+        hits = [v for k, v in zip(data.keys, data.values) if k.value == key]
+        if len(hits) == 1 and attr not in index[src]["rebound"]:
+            proof.update(((src, data.lineno), (src, hits[0].lineno)))
+            return _value(index, src, hits[0], proof, depth+1, budget)
+        return None
+    if isinstance(expr, ast.IfExp):
+        test = _value(index, file, expr.test, proof, depth+1, budget)
+        if type(test) is bool:
+            return _value(index, file, expr.body if test else expr.orelse, proof, depth+1, budget)
+        a, b = (_value(index, file, side, proof, depth+1, budget) for side in (expr.body, expr.orelse))
+        return a if type(a) is type(b) and type(a) in (int, str, bool) and a == b else None
     if isinstance(expr, ast.Call):
         return _computed(index, file, expr, proof, depth, budget)
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub):
@@ -239,24 +300,40 @@ def _value(index, file, expr, proof, depth=0, budget=None):
     if not origin:
         return None
     item = index[origin]
+    if key.split(".")[0] in item["rebound"]:
+        return None
     if key in item["constants"]:
         target = item["constants"][key]
         proof.add((origin, target.lineno))
         return _value(index, origin, target, proof, depth+1, budget)
     owner = item["classes"].get(key.split(".")[0])
-    if owner and key == owner.name + ".choices":
-        return _enum_values(index, origin, owner, proof, depth, budget)
+    if owner:
+        parts = key.split(".")[1:]
+        if len(parts) == 2:
+            nested = [n for n in owner.body if isinstance(n, ast.ClassDef) and n.name == parts[0]]
+            if len(nested) != 1:
+                return None
+            proof.add((origin, owner.lineno))
+            owner, parts = nested[0], parts[1:]
+        if parts == ["choices"]:
+            return _enum_values(index, origin, owner, proof, depth, budget)
+        if len(parts) == 1 and parts[0].isupper() and not owner.decorator_list:
+            attrs = [v for name, v in _assignments(owner) if name == parts[0]]
+            if len(attrs) == 1 and isinstance(attrs[0], ast.Constant):
+                proof.add((origin, attrs[0].lineno))
+                return _value(index, origin, attrs[0], proof, depth+1, budget)
     return None
 
 
-def _choices(values):
+def _choices(values, types):
     if type(values) is not list or not values or len(values) > 128:
         return None
     result = []
     for entry in values:
         v = entry[0] if type(entry) is list and entry else entry
-        if type(v) not in (int, str) or not str(v) or len(str(v)) > 96:
+        if type(v) not in (int, str) or len(str(v)) > 96:
             return None
+        types.append("int" if type(v) is int else "str")
         result.append(str(v))
     return result
 
@@ -272,8 +349,10 @@ def _action(name):
 def _choice_refs(index, file, expr, proof, owner):
     name = _name(expr)
     local = dict(_assignments(owner))
-    if name in local and isinstance(local[name], (ast.List, ast.Tuple)):
-        choices = local[name]
+    choices = local.get(name, expr)
+    if isinstance(choices, (ast.List, ast.Tuple)) and (name in local or
+            any(isinstance(v, (ast.Tuple, ast.List)) and v.elts and _name(v.elts[0]) in local
+                for v in choices.elts)):
         proof.add((file, choices.lineno))
         result = []
         for row in choices.elts:
@@ -324,115 +403,270 @@ def _choice_refs(index, file, expr, proof, owner):
     return _value(index, file, expr, proof)
 
 
-def _python(index, file, gap):
-    info = index[file]
-    for owner in info["owners"]:
-        bases = [_name(b) for b in owner.bases]
-        form = any(x.endswith(("Form", "FormMixin")) for x in bases)
-        model = any(x.endswith("Model") for x in bases)
+def _meta(owner):
+    return next((m for m in owner.body if isinstance(m, ast.ClassDef) and m.name == "Meta"), None)
+
+
+def _field_sources(index, file, owner, gap):
+    """Honor explicit shadowing along a single chain of abstract Django models."""
+    path, seen, hidden = set(), set(), set()
+    for depth in range(8):
+        if (file, owner.name) in seen:
+            gap(file, owner.lineno, "cyclic-base")
+            return
+        seen.add((file, owner.name))
+        yield file, owner, hidden.copy(), path.copy()
+        if len(owner.bases) != 1:
+            return
+        base = _name(owner.bases[0])
+        if not base or base in ("models.Model", "Model", "forms.Form"):
+            return
+        src, key = _import_target(index, file, base, path)
+        parent = index[src]["classes"].get(key) if src else None
+        meta = _meta(parent) if parent else None
+        flag = dict(_assignments(meta)).get("abstract") if meta else None
+        if not isinstance(flag, ast.Constant) or flag.value is not True:
+            return
+        hidden.update(k for k, _ in _writes(owner.body))
+        path.update(((src, flag.lineno), (src, parent.lineno)))
+        file, owner = src, parent
+    gap(file, owner.lineno, "base-depth")
+
+
+def _unique_fields(owner, file, groups, gap, index):
+    meta = _meta(owner)
+    if not meta:
+        return {}
+    opts = dict(_assignments(meta))
+    fields_here = {name for name, v in _assignments(owner) if isinstance(v, ast.Call) and _is_field(v)}
+    if "constraints" in opts or "unique_together" in opts:
+        for _, parent, hidden, _ in _field_sources(index, file, owner, gap):
+            if parent is not owner:
+                fields_here.update(k for k, v in _assignments(parent) if k not in hidden
+                                   and isinstance(v, ast.Call) and _is_field(v))
+    unique = {}
+    for name in ("constraints", "unique_together"):
+        seq = opts.get(name)
+        if seq is None:
+            continue
+        if not isinstance(seq, (ast.Tuple, ast.List)):
+            gap(file, seq.lineno, "dynamic-constraints")
+            continue
+        entries = seq.elts
+        if name == "unique_together" and entries and isinstance(entries[0], ast.Constant):
+            entries = [seq]
+        for node in entries:
+            fields = node
+            if name == "constraints":
+                if not isinstance(node, ast.Call) or _leaf(node.func) != "UniqueConstraint":
+                    gap(file, node.lineno, "other-constraint")
+                    continue
+                kwargs = {k.arg: k.value for k in node.keywords}
+                if node.args or None in kwargs or "condition" in kwargs:
+                    gap(file, node.lineno, "conditional-unique")
+                    continue
+                fields = kwargs.get("fields")
+            if not (isinstance(fields, (ast.Tuple, ast.List)) and 1 <= len(fields.elts) <= 32
+                    and all(isinstance(v, ast.Constant) and _safe(v.value) for v in fields.elts)):
+                gap(file, node.lineno, "dynamic-unique")
+                continue
+            keys = [v.value for v in fields.elts]
+            if len(set(keys)) != len(keys) or not set(keys).issubset(fields_here):
+                gap(file, node.lineno, "unknown-unique-field")
+                continue
+            if len(keys) == 1:
+                unique[keys[0]] = node.lineno
+            elif len(groups) < 512:
+                groups.append(dict(file=file, owner=owner.name, line=node.lineno, fields=keys, rule="unique"))
+            else:
+                gap(file, node.lineno, "group-limit")
+    return unique
+
+
+def _python(index, file, gap, groups):
+    for owner in index[file]["owners"]:
+        unique = _unique_fields(owner, file, groups, gap, index)
+        for origin, parent, hidden, refs in _field_sources(index, file, owner, gap):
+            for row in _declared(index, origin, parent, gap):
+                field = row["field"]
+                if field in hidden:
+                    continue
+                if parent is not owner:
+                    row["references"] = sorted(refs.union(row["references"], {(origin, row["line"])}))
+                    row.update(owner=owner.name, line=owner.lineno)
+                if row["rule"] == "unique" and field in unique:
+                    row["references"].append((file, unique.pop(field)))
+                yield row
         for field, call in _assignments(owner):
-            if not (isinstance(call, ast.Call) and _is_field(call)):
-                continue
-            # Ordinary contact field declarations can expose bounds and flags only.
-            # Do not enable new database reads, example values or option lists.
-            contact = field in ("email", "phone", "mobile")
-            if not (_safe(field) or contact):
-                continue
-            target = _name(call.func)
-            origin = info["imports"].get(target.split(".")[0], ("", ""))[0]
-            is_form = form or target.startswith("forms.") or origin.startswith("django.forms")
-            custom = set()
-            src, symbol = _import_target(index, file, target)
-            if src and src != file and symbol in index[src]["classes"]:
-                remote = index[src]["classes"][symbol]
-                if any(_leaf(base).endswith("Field") for base in remote.bases):
-                    custom.add((src, remote.lineno))
-            if not (model or is_form or target.startswith("models.") or origin.startswith("django.db.models")
-                    or custom and any(m.startswith("django.db") for m, _ in info["imports"].values())):
-                continue
-            if _leaf(call.func) in ("AutoField", "BigAutoField", "SmallAutoField", "GeneratedField"):
-                continue
-            kwargs = {k.arg: k.value for k in call.keywords}
-            action = _action(owner.name) if is_form else "both"
+            if field in unique and isinstance(call, ast.Call) and _is_field(call):
+                yield dict(line=call.lineno, owner=owner.name, field=field, action="both", rule="unique",
+                           value=True, references=[(file, unique.pop(field))], layer="model")
+        for line in unique.values():
+            gap(file, line, "unknown-unique-field")
 
-            def row(rule, value, proof):
-                return dict(line=call.lineno, owner=owner.name, field=field, action=action, rule=rule,
-                            value=value, references=sorted(proof | custom), layer="form" if is_form else "model")
 
-            def lookup(key, default, evidence):
-                return _value(index, file, kwargs[key], evidence) if key in kwargs else default
+def _declared(index, file, owner, gap):
+    info = index[file]
+    bases = [_name(b) for b in owner.bases]
+    form = any(x.endswith(("Form", "FormMixin")) for x in bases)
+    model = any(x.endswith("Model") for x in bases)
+    local = None
+    for field, call in _assignments(owner):
+        if not (isinstance(call, ast.Call) and _is_field(call)):
+            continue
+        # Ordinary contact field declarations can expose bounds and flags only.
+        # Do not enable new database reads, example values or option lists.
+        contact = (field in ("email", "phone", "mobile") or
+                   field.endswith("_email") and _safe(field[:-6]) and _leaf(call.func) == "EmailField")
+        if not (_safe(field) or contact):
+            continue
+        target = _name(call.func)
+        origin = info["imports"].get(target.split(".")[0], ("", ""))[0]
+        is_form = form or target.startswith("forms.") or origin.startswith("django.forms")
+        custom = set()
+        src, symbol = _import_target(index, file, target)
+        if src and src != file and symbol in index[src]["classes"]:
+            remote = index[src]["classes"][symbol]
+            if any(_leaf(base).endswith("Field") for base in remote.bases):
+                custom.add((src, remote.lineno))
+        if not (model or is_form or target.startswith("models.") or origin.startswith("django.db.models")
+                or custom and any(m.startswith("django.db") for m, _ in info["imports"].values())):
+            continue
+        if _leaf(call.func) in ("AutoField", "BigAutoField", "SmallAutoField", "GeneratedField"):
+            continue
+        kwargs = {k.arg: k.value for k in call.keywords}
+        action = _action(owner.name) if is_form else "both"
 
-            if custom:
-                gap(file, call.lineno, "custom-field")
-            if "populate_from" in kwargs and not contact:
-                proof = set()
-                source = lookup("populate_from", None, proof)
-                if _safe(source):
-                    yield row("populate_from", source, proof)
-                else:
-                    gap(file, call.lineno, "dynamic-source")
-            for kw, rule in (("max_length", "max_length"), ("min_length", "min_length"),
-                             ("max_value", "max"), ("min_value", "min"),
-                             ("unique", "unique"), ("null", "nullable"), ("choices", "choices")):
-                if kw not in kwargs or contact and kw == "choices":
-                    continue
-                proof = {(file, kwargs[kw].lineno)} if kwargs[kw].lineno != call.lineno else set()
-                if rule == "choices":
-                    v = _choices(_choice_refs(index, file, kwargs[kw], proof, owner))
-                else:
-                    v = lookup(kw, None, proof)
-                if v is None:
-                    gap(file, call.lineno, "dynamic-option")
-                elif rule in ("unique", "nullable"):
-                    if v is True:
-                        yield row(rule, True, proof)
-                elif rule == "choices" or type(v) in (int, float):
-                    yield row(rule, v, proof)
-            evidence = set()
-            flag = lookup("required" if is_form else "blank", is_form, evidence)
-            if None in kwargs or flag is None:
-                gap(file, call.lineno, "dynamic-presence")
-            if (None not in kwargs and flag is is_form and lookup("editable", True, evidence) is True and
-                    all(lookup(k, False, evidence) is False for k in ("primary_key", "auto_now", "auto_now_add"))):
-                yield row("required", True, evidence)
-            validators = kwargs.get("validators")
-            if validators is None:
+        def row(rule, value, proof):
+            return dict(line=call.lineno, owner=owner.name, field=field, action=action, rule=rule,
+                        value=value, references=sorted(proof | custom), layer="form" if is_form else "model")
+
+        def lookup(key, default, evidence):
+            nonlocal local
+            if key not in kwargs:
+                return default
+            expr = kwargs[key]
+            if isinstance(expr, (ast.Subscript, ast.BinOp, ast.IfExp, ast.Attribute, ast.Name)):
+                if local is None:
+                    local = {name for name, _ in _writes(owner.body)}
+                if any(isinstance(n, ast.Name) and n.id in local for n in ast.walk(expr)):
+                    return None
+            return _value(index, file, expr, evidence)
+
+        if custom:
+            gap(file, call.lineno, "custom-field")
+        if "populate_from" in kwargs and not contact:
+            proof = set()
+            source = lookup("populate_from", None, proof)
+            if _safe(source):
+                yield row("populate_from", source, proof)
+            else:
+                gap(file, call.lineno, "dynamic-source")
+        for kw, rule in (("max_length", "max_length"), ("min_length", "min_length"),
+                         ("max_value", "max"), ("min_value", "min"),
+                         ("unique", "unique"), ("null", "nullable"), ("choices", "choices")):
+            if kw not in kwargs or contact and kw == "choices":
                 continue
-            definitions = set()
-            src = file
-            if _name(validators):
-                src, key = _import_target(index, file, _name(validators))
-                validators = index[src]["constants"].get(key) if src else None
-                if validators:
-                    definitions.add((src, validators.lineno))
-            if not isinstance(validators, (ast.Tuple, ast.List)):
-                gap(file, call.lineno, "dynamic-validators")
+            proof = {(file, kwargs[kw].lineno)} if kwargs[kw].lineno != call.lineno else set()
+            if rule == "choices":
+                types = []
+                v = _choices(_choice_refs(index, file, kwargs[kw], proof, owner), types)
+            else:
+                v = lookup(kw, None, proof)
+            if v is None:
+                gap(file, call.lineno, "dynamic-option")
+            elif rule in ("unique", "nullable"):
+                if v is True:
+                    yield row(rule, True, proof)
+            elif rule == "choices":
+                choice = row(rule, v, proof)
+                if "int" in types:
+                    choice["choice_types"] = types
+                yield choice
+            elif type(v) in (int, float):
+                yield row(rule, v, proof)
+        evidence = set()
+        flag = lookup("required" if is_form else "blank", is_form, evidence)
+        if None in kwargs or flag is None:
+            gap(file, call.lineno, "dynamic-presence")
+        if (None not in kwargs and flag is is_form and lookup("editable", True, evidence) is True and
+                all(lookup(k, False, evidence) is False for k in ("primary_key", "auto_now", "auto_now_add"))):
+            presence = row("required", True, evidence)
+            if not is_form:
+                if "default" in kwargs or "db_default" in kwargs:
+                    presence["has_default"] = True
+                if lookup("null", False, set()) is True:
+                    presence["allows_null"] = True
+            yield presence
+        validators = kwargs.get("validators")
+        if validators is None:
+            continue
+        definitions = set()
+        src = file
+        if _name(validators):
+            src, key = _import_target(index, file, _name(validators))
+            validators = index[src]["constants"].get(key) if src else None
+            if validators:
+                definitions.add((src, validators.lineno))
+        if not isinstance(validators, (ast.Tuple, ast.List)):
+            gap(file, call.lineno, "dynamic-validators")
+            continue
+        for check in validators.elts:
+            if not isinstance(check, ast.Call):
+                gap(file, call.lineno, "custom-validator")
                 continue
-            for check in validators.elts:
-                if not isinstance(check, ast.Call):
-                    gap(file, call.lineno, "custom-validator")
-                    continue
-                rule = {"MinValueValidator": "min", "MaxValueValidator": "max",
-                        "MinLengthValidator": "min_length", "MaxLengthValidator": "max_length"}.get(_leaf(check.func))
-                if not rule:
-                    gap(file, call.lineno, "custom-validator")
-                    continue
-                proof = definitions | {(src, check.lineno)}
-                arg = check.args[0] if check.args else next((k.value for k in check.keywords if k.arg == "limit_value"), None)
-                value = _value(index, src, arg, proof)
-                if type(value) in (int, float):
-                    yield row(rule, value, proof)
-                else:
-                    gap(file, call.lineno, "dynamic-limit")
+            rule = {"MinValueValidator": "min", "MaxValueValidator": "max",
+                    "MinLengthValidator": "min_length", "MaxLengthValidator": "max_length"}.get(_leaf(check.func))
+            if not rule:
+                gap(file, call.lineno, "custom-validator")
+                continue
+            proof = definitions | {(src, check.lineno)}
+            arg = check.args[0] if check.args else next((k.value for k in check.keywords if k.arg == "limit_value"), None)
+            value = _value(index, src, arg, proof)
+            if type(value) in (int, float):
+                yield row(rule, value, proof)
+            else:
+                gap(file, call.lineno, "dynamic-limit")
 
+
+
+def _response_links(lines, i):
+    """Match explicit Laravel assertion keys to a nearby request and its verb."""
+    context = "\n".join(lines[max(0, i-18):i+1])
+    context = re.split(r"\bfunction\b", context)[-1]
+    method = list(re.finditer(r"""->(post|patch|put)(?:As|Json)?\s*\(\s*['"]([/a-zA-Z0-9_.-]+)""", context))
+    if not method:
+        return
+    request = method[-1]
+    action = "create" if request[1] == "post" else "update"
+    route = request[2].rstrip("/").split("/")[-1]
+    body = context[request.start():]
+    if ";" in body.split("assertJsonPath")[0] or not route or not _safe(route.replace("-", "_")):
+        return
+    if "assertJsonPath" in lines[i]:
+        hit = re.search(r"""assertJsonPath\(\s*['"](\w+)['"]\s*,\s*null\s*\)""", lines[i])
+        if hit and _safe(hit[1]) and re.search(r"""['"]""" + re.escape(hit[1]) + r"""['"]\s*=>\s*null\b""", body):
+            yield hit[1], i+1, "nullable", True, action, route, "null-readback"
+    if "assertInvalid(" in lines[i]:
+        for offset, text in enumerate(lines[i:i+12]):
+            if text.lstrip().startswith(("//", "#", "*")):
+                continue
+            error = re.search(r"""['"](\w+)['"]\s*=>\s*['"][^'"]*already been taken""", text)
+            if error and (_safe(error[1]) or error[1] == "email"):
+                if re.search(r"""['"]""" + re.escape(error[1]) + r"""['"]\s*=>""", body.split("assertInvalid")[0]):
+                    yield error[1], i+offset+1, "unique", True, action, route, "duplicate-response"
+            if "])" in text:
+                break
 
 
 def _signals(source):
     lines = source.splitlines()
     test = ""
     for i, line in enumerate(lines):
-        if re.search(r"\b(?:function|def)\s+test", line):
+        if "function" in line or "def test" in line:
             test = line[:240].lower()
+        if ("assertInvalid(" in line or "assertJsonPath" in line) and not line.lstrip().startswith(("//", "#", "*")):
+            yield from _response_links(lines, i)
         if "assertJsonValidationErrorFor" in line and not line.lstrip().startswith(("//", "*")):
             hit = re.search(r"assertJsonValidationErrorFor\(['\"](\w+)['\"]\)", line)
             context = "\n".join(lines[max(0, i-12):i]).split(";")[-1]
@@ -442,7 +676,7 @@ def _signals(source):
                     action = "store" if method[1] == "post" else "update"
                     yield hit[1], i+1, "required", True, action
             continue
-        if not re.search(r"assert(?:Raises|FormError|Invalid|SessionHasErrors|JsonValidationErrors|DatabaseHas|Contains|Equal|In)|pytest\.raises\(", line):
+        if "assert" not in line or not any(k in line for k in ("assertSessionHasErrors", "assertJsonValidationErrors", "assertDatabaseHas")):
             continue
         if line.lstrip().startswith(("#", "//", "*")):
             continue
@@ -466,6 +700,15 @@ def _signals(source):
                             yield field, i+1, "required", True, test
                         elif re.search(r"['\"]" + escaped + r"['\"]\s*=>\s*['\"][^'\"]+['\"]", context):
                             yield field, i+1, "choices", None, test
+                    length = re.search(r"not be greater than (\d{1,20}) characters?\b", marker)
+                    if length:
+                        context = "\n".join(lines[max(0, i-12):i])
+                        post = re.findall(r"""(\$\w+)\s*=\s*\$this->post\(['"][^'"]*/create-(\w+)['"]""", context)
+                        if post and line.strip().startswith(post[-1][0] + "->"):
+                            yield field, i+offset+1, "max_length", int(length[1]), "create", post[-1][1], "length-response"
+                        else:
+                            yield field, i+offset+1, "max_length", int(length[1]), test
+                        continue
                     for name, signal in (("max", "greater than"), ("min", "less than"),
                                          ("max_length", "longer than"), ("min_length", "at least")):
                         hit = re.search(signal + r" (\d{1,20})", marker)
@@ -481,20 +724,54 @@ def _proof(files, file, line):
     return {"file": file, "line": line, "sha256": files[file]}
 
 
-def _matches(row, signal):
-    file, _, title, subject, reason, detail = signal
-    if reason in ("member-example", "request-example") and str(detail) not in row["value"]:
+def _member(row, sample, modules):
+    if isinstance(sample, tuple):
+        # A constant's spelling need not equal its stored value. Require the
+        # referenced member to occur in this declaration's own enum evidence.
+        lines = defaultdict(set)
+        for anchor in row["evidence"]:
+            lines[anchor["file"]].add(anchor["line"])
+        for file in lines:
+            if file not in modules:
+                continue
+            cls = modules[file]["classes"].get(sample[0])
+            if cls and len(sample) == 3:
+                cls = next((n for n in cls.body if isinstance(n, ast.ClassDef) and n.name == sample[1]), None)
+            if cls and any(_leaf(base) in ("IntegerChoices", "TextChoices") for base in cls.bases):
+                for key, value in _assignments(cls):
+                    if isinstance(value, ast.Tuple) and value.elts:
+                        value = value.elts[0]
+                    if key == sample[-1] and value.lineno in lines[file]:
+                        return True
         return False
+    if row.get("choice_types"):
+        return any(str(sample) == v and type(sample).__name__ == kind
+                   for v, kind in zip(row["value"], row["choice_types"]))
+    return str(sample) in row["value"]
+
+
+def _matches(row, signal, modules):
+    file, _, title, subject, reason, detail = signal
     if reason == "short-input" and not (type(row["value"]) is int and detail < row["value"]):
         return False
     if subject and not same_subject(row["owner"], subject):
-        return False
+        # A route group can corroborate an update only when a typed
+        # consumer lives there and the test file is scoped to that group.
+        if reason != "duplicate-response" or not (
+                PurePosixPath(file).stem.lower() == subject.lower() + "test" and
+                any(PurePosixPath(c["file"]).parent.name.lower() == subject.lower()
+                    for c in row.get("consumers", []))):
+            return False
     token = re.sub(r"Create|Store|Edit|Update|Patch|Request|Model|Form", "", row["owner"]).lower()
     if not token or (not subject and token not in PurePosixPath(file).stem.lower()):
         return False
     if row["file"].split("/")[0] != file.split("/")[0] and "/" in row["file"] and "/" in file:
         if row["file"].split("/")[0] not in ("app", "src"):
             return False
+    if reason in ("member-example", "request-example") and not _member(row, detail, modules):
+        return False
+    if reason == "roundtrip-example" and not all(_member(row, value, modules) for value in detail):
+        return False
     if row["action"] == "both":
         return True
     verbs = ("store", "create", "add") if row["action"] == "create" else ("update", "edit", "patch")
@@ -507,11 +784,11 @@ class RuleIndex:
         self._cache = {}
         self._last = None
 
-    def scan(self, root):
+    def scan(self, root, *, remember=True):
         from rule_php import parse
         python, php, signals, files, cache = _Modules(), PHPIndex(), defaultdict(list), {}, {}
         scanned = {"files": 0, "entries": 0, "bytes": 0, "links": 0}
-        gaps, notes, rules = set(), [], []
+        gaps, notes, rules, groups = set(), [], [], []
         reused = size = 0
 
         def gap(file, line, reason):
@@ -527,18 +804,20 @@ class RuleIndex:
             if ext == ".php" and not test and key not in self._cache and (
                     "function" not in source or ("class" not in source and "trait" not in source)
                     or "[" not in source and "rules" not in source and "Request" not in source):
-                if not re.search(r"\b(?:enum|const|interface)\s", source):
+                helper = "return" in source and any(k in source for k in ("required", "nullable", "max:", "min:"))
+                if not helper and "config" not in file.split("/")[:-1] and not re.search(
+                        r"\b(?:enum|const|interface|extends)\s", source):
                     continue
             try:
                 if key in self._cache:
                     obj = self._cache[key]
                     reused += 1
                 elif test:
-                    obj = [(*hit, "", "assertion") for hit in _signals(source)] if ext == ".php" else []
+                    obj = [(*hit, "", "assertion") if len(hit) == 5 else hit for hit in _signals(source)] if ext == ".php" else []
                     obj.extend((php_signals if ext == ".php" else python_signals)(source))
                 else:
-                    obj = _parse_python(file, source) if ext == ".py" else parse(source)
-                if len(cache) < 512 and size + len(source) <= 4 * 1024 * 1024:
+                    obj = _parse_python(file, source) if ext == ".py" else parse(source, file)
+                if remember and len(cache) < 512 and size + len(source) <= 4 * 1024 * 1024:
                     cache[key] = obj
                     size += len(source)
                 if test:
@@ -555,7 +834,7 @@ class RuleIndex:
             return dict(json.loads(self._last[1]), reused=reused)
         php.link()
         for file in sorted(list(python) + list(php)):
-            rows = _python(python, file, gap) if file in python else php_rules(php, file, _action, gap)
+            rows = _python(python, file, gap, groups) if file in python else php_rules(php, file, _action, gap)
             for row in rows:
                 if len(rules) >= 8000:
                     gaps.add("rule-limit")
@@ -566,12 +845,15 @@ class RuleIndex:
                     row["consumers"] = [_proof(files, f, n) for f, n in row["consumers"]]
                 key = (row["field"], row["rule"], row["value"])
                 refs = signals.get(key[:2] + (None,), []) if type(row["value"]) is list else signals.get(key, [])
-                candidates = {}
+                candidates, decisions = {}, {}
                 if row["rule"] == "min_length":
                     refs = refs + signals.get(key[:2] + (None,), [])
                 for signal in refs[:128]:
                     f, n, _, _, reason, _ = signal
-                    if _matches(row, signal):
+                    identity = (f, *signal[2:5], str(signal[-1]))
+                    if identity not in decisions:
+                        decisions[identity] = _matches(row, signal, python)
+                    if decisions[identity]:
                         candidates[f, n] = dict(_proof(files, f, n), signal=reason)
                 priority = {"assertion": 0, "blank-field-error": 0, "duplicate-insert": 0,
                             "paired-input": 0, "omitted-input": 0, "parameter-example": 1,
@@ -582,13 +864,16 @@ class RuleIndex:
         owners = defaultdict(list)
         for i, row in enumerate(rules):
             owners[(row["file"], row["owner"], row["action"], row["field"], row["rule"])].append(i)
-        conflicts = [ids for ids in owners.values() if len({str(rules[i]["value"]) for i in ids}) > 1]
+        conflicts = [ids for ids in owners.values() if len(ids) > 1 and len({
+            (str(rules[i]["value"]), tuple(rules[i].get("choice_types", ()))) for i in ids}) > 1]
         result = {"revision": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest(),
                   "rules": rules, "conflicts": conflicts, "scanned": scanned, "reused": reused,
                   "gaps": notes, "reached": sorted(gaps), "decision": "review",
                   "scope": "Declared validation only. Review conditions and test candidates separately."}
+        if groups:
+            result["group_constraints"] = [dict(g, sha256=files[g["file"]]) for g in groups]
         self._last = None
-        if len(rules) <= 4000:
+        if remember and len(rules) <= 4000:
             encoded = json.dumps(result, allow_nan=False)
             if len(encoded) <= 4 * 1024 * 1024:
                 self._last = (tuple(json.loads(json.dumps(stamp))), encoded)
@@ -596,7 +881,7 @@ class RuleIndex:
 
 
 def extract(root):
-    return RuleIndex().scan(root)
+    return RuleIndex().scan(root, remember=False)
 
 
 def challenges(report):
@@ -606,6 +891,9 @@ def challenges(report):
         if i in blocked:
             continue
         rule, limit = item["rule"], item["value"]
+        if rule == "required" and item.get("has_default"):
+            yield dict(source=i, probe="blank-after-default", violates=True)
+            continue
         if rule in ("max", "min", "max_length", "min_length") and type(limit) is int:
             step = -1 if rule.startswith("min") else 1
             unit = "length" if rule.endswith("_length") else "number"

@@ -95,10 +95,185 @@ def _api_examples(test):
                 yield field, node.lineno, "choices", None, "both", owner, "parameter-example"
 
 
+def _literal_fields(value, bindings):
+    if isinstance(value, ast.Name):
+        value = bindings.get(value.id)
+    if isinstance(value, ast.Call) and _identifier(value.func) == "json.dumps" and len(value.args) == 1:
+        value = value.args[0]
+    fields = {}
+    if isinstance(value, ast.Dict):
+        for k, v in zip(value.keys, value.values):
+            if not isinstance(k, ast.Constant) or type(k.value) is not str or k.value in fields:
+                return {}
+            if _safe(k.value):
+                fields[k.value] = v
+    return fields
+
+
+def _choice_example(value):
+    if isinstance(value, ast.Constant) and type(value.value) in (int, str):
+        return value.value
+    name = _identifier(value)
+    if name.count(".") in (1, 2) and name.split(".")[-1].isupper():
+        return tuple(name.split("."))
+    return None
+
+
+def _unit_examples(body, endpoints, fixtures, params=None):
+    """Follow a response within one straight-line section of a unittest method."""
+    bound, instances, requests, replies, seeds = {}, {}, {}, {}, {}
+    instances.update(fixtures)
+    dirty = set()
+    params = dict(params or {})
+    endpoints = endpoints.copy()
+    for node in body:
+        if isinstance(node, ast.For) and isinstance(node.iter, (ast.Tuple, ast.List)) and not params:
+            names = node.target.elts if isinstance(node.target, ast.Tuple) else [node.target]
+            rows = [x.elts if isinstance(x, ast.Tuple) else [x] for x in node.iter.elts]
+            if (0 < len(rows) <= 64 and all(isinstance(n, ast.Name) for n in names)
+                    and all(len(row) == len(names) for row in rows)):
+                values = {name.id: [_choice_example(row[i]) for row in rows] for i, name in enumerate(names)}
+                yield from _unit_examples(node.body, endpoints, fixtures, values)
+        variable = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            variable = node.targets[0].id
+            dirty.discard(variable)
+            params.pop(variable, None)
+            bound.pop(variable, None)
+            instances.pop(variable, None)
+            requests.pop(variable, None)
+            replies.pop(variable, None)
+            if isinstance(node.value, ast.Dict):
+                bound[variable] = node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Attribute):
+            target = node.targets[0]
+            dirty.add(_identifier(target.value))
+            endpoints.pop(_identifier(target), None)
+            continue
+        elif not isinstance(node, ast.Expr):
+            bound.clear()
+            instances.clear()
+            requests.clear()
+            replies.clear()
+            seeds.clear()
+            continue
+        call = node.value
+        if not isinstance(call, ast.Call):
+            continue
+        name = _identifier(call.func)
+        path = name.split(".")
+        if path[-1] in ("delete", "update", "save"):
+            seeds.clear()
+        if name == "setattr" and call.args:
+            dirty.add(_identifier(call.args[0]))
+        if len(path) == 2 and path[1] == "refresh_from_db" and not call.args and not call.keywords:
+            dirty.discard(path[0])
+        if len(path) == 3 and path[1] == "objects" and path[2] in ("get", "create"):
+            if variable:
+                instances[variable] = path[0]
+            if path[2] == "create":
+                for kw in call.keywords:
+                    if _safe(kw.arg) and isinstance(kw.value, ast.Constant) and type(kw.value.value) in (str, int):
+                        seeds[path[0], kw.arg] = kw.value.value
+        elif variable and path[-1] == "post" and call.args:
+            url = call.args[0]
+            route = url.value if isinstance(url, ast.Constant) else endpoints.get(_identifier(url))
+            if type(route) is str:
+                subject = route.rstrip("/").split("/")[-1]
+                if not _safe(subject):
+                    continue
+                data = next((kw.value for kw in call.keywords if kw.arg == "data"),
+                            call.args[1] if len(call.args) > 1 else None)
+                requests[variable] = subject, _literal_fields(data, bound), seeds.copy()
+        elif variable and len(path) == 2 and path[1] == "json" and path[0] in requests:
+            replies[variable] = requests[path[0]]
+        elif name in ("self.assertEqual", "self.assertIsNone") and call.args:
+            left = call.args[0]
+            right = call.args[1] if len(call.args) > 1 and name == "self.assertEqual" else None
+            if isinstance(left, ast.Subscript) and isinstance(left.slice, ast.Constant) and params:
+                key = left.slice.value
+                reply = replies.get(_identifier(left.value))
+                if not reply or not _safe(key) or not isinstance(right, ast.Name):
+                    continue
+                entity, sent, _ = reply
+                if _identifier(sent.get(key)) == right.id and right.id in params and None not in params[right.id]:
+                    yield key, node.lineno, "choices", None, "create", entity, "roundtrip-example", params[right.id]
+            if not isinstance(left, ast.Attribute):
+                continue
+            field, who = left.attr, _identifier(left.value)
+            if who in instances and who not in dirty and _safe(field):
+                if name == "self.assertIsNone" or isinstance(right, ast.Constant) and right.value is None:
+                    yield field, node.lineno, "nullable", True, "both", instances[who], "null-readback"
+                elif _choice_example(right) is not None:
+                    yield field, node.lineno, "choices", None, "both", instances[who], "member-example", _choice_example(right)
+            if who not in requests or field != "status_code" or right is None:
+                continue
+            code = right.value if isinstance(right, ast.Constant) else _identifier(right).split(".")[-1]
+            entity, sent, prior = requests[who]
+            if code not in (201, "HTTP_201_CREATED", 200, "HTTP_200_OK"):
+                requests.pop(who, None)
+                replies = {k: v for k, v in replies.items() if v[1] is not sent}
+            for key, val in sent.items():
+                if code in (201, "HTTP_201_CREATED") and _choice_example(val) is not None:
+                    yield key, node.lineno, "choices", None, "create", entity, "request-example", _choice_example(val)
+                if code in (400, "HTTP_400_BAD_REQUEST") and isinstance(val, ast.Constant):
+                    for (owner, attr), literal in prior.items():
+                        if (attr == key and type(literal) is type(val.value) and literal == val.value
+                                and same_subject(owner, entity)):
+                            yield key, node.lineno, "unique", True, "create", entity, "duplicate-request"
+        elif path[0] in bound:
+            bound.pop(path[0], None)
+
+
+def _clean_examples(body):
+    for node in body:
+        if isinstance(node, ast.For):
+            yield from _clean_examples(node.body)
+        if isinstance(node, ast.With) and all(isinstance(i.context_expr, ast.Call) and
+                                             _identifier(i.context_expr.func) == "self.subTest" for i in node.items):
+            yield from _clean_examples(node.body)
+        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Attribute) and node.value.func.attr == "full_clean"
+                and isinstance(node.value.func.value, ast.Call)):
+            continue
+        owner = node.value.func.value
+        if any(kw.arg in ("exclude", None) for kw in node.value.keywords):
+            continue
+        for kw in owner.keywords:
+            if _safe(kw.arg) and _choice_example(kw.value) is not None:
+                yield kw.arg, node.lineno, "choices", None, "both", _identifier(owner.func), "member-example", _choice_example(kw.value)
+
+
 def python_signals(source):
-    if not re.search(r"\bpytest\.raises\b|\bassert\s+[\w.]+\s+(?:==|is)\s|expected_failure\s*=", source):
+    unittest = "self.assertEqual" in source or "self.assertIsNone" in source or ".full_clean(" in source
+    if not unittest and not re.search(r"\bpytest\.raises\b|\bassert\s+[\w.]+\s+(?:==|is)\s|expected_failure\s*=", source):
         return
     tree = ast.parse(source)
+    if unittest:
+        for cls in tree.body:
+            if not isinstance(cls, ast.ClassDef):
+                continue
+            endpoints = {"self." + stmt.targets[0].id: stmt.value.value for stmt in cls.body
+                         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                         and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Constant)}
+            fixtures = {}
+            for method in cls.body:
+                if isinstance(method, ast.FunctionDef) and method.name in ("setUp", "setUpTestData"):
+                    for step in method.body:
+                        if not (isinstance(step, ast.Assign) and len(step.targets) == 1
+                                and isinstance(step.targets[0], ast.Attribute) and isinstance(step.value, ast.Call)):
+                            continue
+                        target = step.targets[0]
+                        factory = _identifier(step.value.func).split(".")
+                        if _identifier(target.value) in ("self", "cls") and factory[1:] == ["objects", "create"]:
+                            fixtures["self." + target.attr] = factory[0]
+            for method in cls.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and method.name.startswith("test"):
+                    yield from _unit_examples(method.body, endpoints, fixtures)
+                    if ".full_clean(" in source:
+                        yield from _clean_examples(method.body)
+        if not any(marker in source for marker in ("pytest.raises", "assert ", "expected_failure")):
+            return
     functions = (test for node in tree.body
                  for test in (node.body if isinstance(node, ast.ClassDef) else [node]))
     for test in functions:

@@ -8,10 +8,13 @@ _OPEN = {"(": ")", "[": "]", "{": "}"}
 
 def _tree(source):
     stack, target, line = [], [], 1
-    for match in _TOKEN.finditer(source):
-        raw = match[0]
-        start, line = line, line + raw.count("\n")
-        if raw.isspace() or raw.startswith(("//", "/*", "#")):
+    # _TOKEN groups comments, whitespace, and strings into individual tokens.
+    # Track newlines in these without building a match object for every token.
+    for raw in _TOKEN.findall(source):
+        start = line
+        if "\n" in raw:
+            line += raw.count("\n")
+        if raw.isspace() or raw[0] in "/#" and raw != "/":
             continue
         if raw in _OPEN:
             group = []
@@ -60,6 +63,39 @@ class _SimpleValidatorMethods(_Methods):
     """Only mark classes with both verified, unaliased framework imports."""
 
 
+class _Config(dict):
+    """Defer parsing configuration until a request reads its declared keys."""
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.parsed = None
+
+    def declarations(self):
+        if self.parsed is not None:
+            return self.parsed
+        tokens = _tree(self.source)
+        if _names(tokens[:3]) == ["<", "?", "php"]:
+            tokens = tokens[3:]
+        if not tokens or tokens[-1][0] != ";":
+            raise ValueError()
+        statements = list(_split(tokens, ";"))
+        if not statements or _names(statements[-1]) != ["return", "["]:
+            raise ValueError()
+        scope = _Methods()
+        scope.namespace, scope.kind, scope.ambiguous, scope.imports = "", "config", False, {}
+        for use in statements[:-1]:
+            names = _names(use)
+            if len(names) < 2 or names[0] != "use":
+                raise ValueError()
+            path = "".join(names[1:-2] if names[-2] == "as" else names[1:]).lstrip("\\")
+            if (not re.fullmatch(r"[A-Za-z_]\w*(?:\\[A-Za-z_]\w*)*", path)
+                    or not re.fullmatch(r"[A-Za-z_]\w*", names[-1]) or names[-1] in scope.imports):
+                raise ValueError()
+            scope.imports[names[-1]] = path
+        self.parsed = scope, statements[-1][1][2]
+        return self.parsed
+
+
 def _simple_imports(nodes):
     names = [n[0] for n in nodes]
     if names.count("namespace") > 1:
@@ -71,12 +107,15 @@ def _simple_imports(nodes):
     return {"Validator", "Validators"} <= found
 
 
-def parse(source):
+def parse(source, file=""):
+    if file.rpartition("/")[0].split("/")[-1] == "config" and not re.search(r"\bclass\s+\w+", source):
+        return _Config(source)
     nodes = _tree(source)
     simple = "SimpleValidator" in source and _simple_imports(nodes)
     result, namespace, imports = {}, "", {}
     unsupported = sum(t[0] == "namespace" for t in nodes) > 1
-    for statement in _split(nodes, ";"):
+    header = nodes[3:] if _names(nodes[:3]) == ["<", "?", "php"] else nodes
+    for statement in _split(header, ";"):
         names = [v[0] for v in statement]
         if "namespace" in names and "{" not in names:
             namespace = "".join(names[names.index("namespace")+1:]).lstrip("\\")
@@ -94,13 +133,19 @@ def parse(source):
         body = next((x[2] for x in tail if x[0] == "{"), None)
         if body is None:
             continue
-        parent = tail[1][0] if len(tail)>1 and tail[0][0] == "extends" else ""
+        parent = ""
+        if tail and tail[0][0] == "extends":
+            end = next(j for j, node in enumerate(tail) if node[0] in ("implements", "{"))
+            parent = "".join(n[0] for n in tail[1:end])
         methods = _SimpleValidatorMethods() if simple else _Methods()
         methods.kind, methods.namespace, methods.imports = t[0], namespace, imports
+        methods.line, methods.uses_traits = t[1], any(n[0] == "use" for n in body)
         methods.identity = (namespace + "\\" + name).lstrip("\\")
         methods.cases, methods.traits, methods.constants = {}, [], {}
+        methods.return_strings, methods.backing = set(), {}
         methods.parent, methods.ambiguous = parent, unsupported or name in result
         methods.private, methods.static, methods.protected = set(), set(), set()
+        methods.declared = set()
         methods.abstract = i > 0 and nodes[i-1][0] == "abstract"
         for j, n in enumerate(body):
             if n[0] == "use" and j+2 < len(body) and body[j+2][0] == ";":
@@ -120,11 +165,20 @@ def parse(source):
                         methods.ambiguous = True
                     methods.constants[constant] = item[2:], line, public
             if n[0] == "case" and j+2 < len(body) and body[j+2][0] in (";", "="):
+                if body[j+1][0] in methods.cases:
+                    methods.ambiguous = True
                 methods.cases[body[j+1][0]] = n[1]
+                if (_names(tail[:2]) == [":", "string"] and j+4 < len(body)
+                        and body[j+2][0] == "=" and body[j+4][0] == ";"):
+                    methods.backing[body[j+1][0]] = _literal(body[j+3][0])
             if n[0] != "function" or j+2 >= len(body) or body[j+2][0] != "(":
                 continue
+            methods.declared.add(body[j+1][0].lower())
             block = next((k for k in body[j+3:j+20] if k[0] in ("{", ";")), None)
             if block and block[2]:
+                if (_names(body[j+3:j+6]) == [":", "string", "{"]
+                        or _names(body[j+3:j+7]) == [":", "?", "string", "{"]):
+                    methods.return_strings.add(body[j+1][0])
                 methods[body[j+1][0]] = (body[j+2][2], block[2])
                 for mod in body[max(0, j-3):j][::-1]:
                     if mod[0] not in ("public", "protected", "private", "static", "final"):
@@ -141,17 +195,25 @@ def _static_prefix(expr):
         return []
     text = _literal(expr[0][0])
     parts = text.split("|")
-    if len(parts) < 2 or not re.fullmatch(r"exists:\w+(?:,\w+)*,", parts[-1]):
+    if (len(parts) < 2 or "regex:" in text or
+            not re.fullmatch(r"(?:exists|unique):\w+(?:,\w+)*,", parts[-1])):
         return []
-    # Only property access, zero-argument getters, literal indices and extra
-    # lookup columns are permitted after the incomplete exists directive.
+    # Never promote the scoped lookup itself to a global rule. Require each
+    # term to be a single operand, excluding conditionals and new directives.
     cursor = 1
     while cursor < len(expr):
         if expr[cursor][0] != "." or cursor+1 == len(expr):
             return []
-        term = expr[cursor+1][0]
+        term, _, group = expr[cursor+1]
         cursor += 2
-        if re.fullmatch(r",\w+,", _literal(term)):
+        if re.fullmatch(r"(?:,\w+)+,?", _literal(term)):
+            continue
+        if (term == "(" and len(group) == 4 and group[0][0].startswith("$")
+                and _names(group[1:3]) == ["?", "?"] and _literal(group[3][0]).lower() == "null"):
+            continue
+        if (re.fullmatch(r"[a-zA-Z_]\w*", term) and cursor < len(expr)
+                and expr[cursor][0] == "(" and not expr[cursor][2]):
+            cursor += 1
             continue
         if not term.startswith("$"):
             return []
@@ -171,7 +233,71 @@ def _static_prefix(expr):
     return parts[:-1]
 
 
-def _flatten(items, resolve, enum=None, limit=None):
+def _guards_presence(directives):
+    return any(text.partition(":")[0].lower().replace("_", "") in
+               {"sometimes", "exclude", "excludeif", "excludeunless", "excludewith", "excludewithout"}
+               for text in directives)
+
+
+def _builder(index, file, scope, arg):
+    """Only attribute builder calls to an imported framework Rule class."""
+    if (scope.ambiguous or len(arg) < 4 or arg[1][0] != "::" or arg[3][0] != "("
+            or scope.resolve(arg[0][0]) != "Illuminate\\Validation\\Rule"):
+        return
+    method, line, _ = arg[2]
+    params = arg[3][2]
+    if method in ("exclude", "excludeIf"):
+        yield method, line, None
+    elif method in ("required", "nullable", "sometimes", "array") and len(arg) == 4 and not params:
+        yield method, line, None
+    elif (method == "enum" and len(arg) == 4 and len(params) == 3
+          and _names(params[1:]) == ["::", "class"]):
+        try:
+            origin, enum = _definition(index, file, scope, params[0][0], "enum")
+        except ValueError:
+            return
+        values = list(enum.backing.values())
+        if (enum.ambiguous or not values or len(values) > 64 or len(set(values)) != len(enum.cases)
+                or not all(_safe(v) for v in values)):
+            return
+        yield "in:" + ",".join(values), line, None, [(origin, n) for n in enum.cases.values()]
+    elif method in ("string", "numeric") and not params:
+        terms = [(method, line, None)]
+        for i in range(4, len(arg), 3):
+            if i+2 >= len(arg) or arg[i][0] != "->" or arg[i+2][0] != "(":
+                return
+            name, n, _ = arg[i+1]
+            value = arg[i+2][2]
+            if method == "numeric" and name == "integer" and not value:
+                continue
+            if (name not in ("min", "max") or len(value) != 1
+                    or not re.fullmatch(r"0|[1-9](?:_?[0-9]){0,17}", value[0][0])):
+                return
+            terms.append((name + ":" + value[0][0].replace("_", ""), n, None))
+        yield from terms
+    elif (method == "unique" and len(params) == 1 and _safe(_literal(params[0][0]))
+          and _names(arg[4:]) in (["->", "where", "("], ["->", "where", "(", "->", "when", "("])):
+        # A filtered uniqueness check is a separate constraint. A conditional
+        # exception is allowed only when its callback ignores that same id.
+        if len(arg) == 10:
+            when = arg[-1][2]
+            if (len(when) != 10 or not when[0][0].startswith("$")
+                    or _names(when[1:6]) != [",", "static", "fn", "(", "=>"]
+                    or not when[4][2] or when[4][2][-1][0] != when[6][0]
+                    or _names(when[7:]) != ["->", "ignore", "("]
+                    or _names(when[9][2]) != [when[0][0]]):
+                return
+        where = arg[6][2]
+        if (len(where) == 8 and _names(where[:4]) == ["static", "fn", "(", "=>"]
+                and where[2][2] and where[2][2][-1][0] == where[4][0]
+                and _names(where[5:]) == ["->", "where", "("]):
+            where = where[7][2]
+        if (len(where) == 3 and _safe(_literal(where[0][0])) and where[1][0] == ","
+                and where[2][0].startswith("$")):
+            yield "scoped_unique", line, None, [(file, t[1]) for t in arg[4::3]]
+
+
+def _flatten(items, resolve, enum=None, limit=None, builder=None):
     for arg in _split(items):
         if not arg:
             continue
@@ -198,11 +324,12 @@ def _flatten(items, resolve, enum=None, limit=None):
                 for rule in text.split("|"):
                     yield rule, arg[0][1], None
         elif len(arg) == 1 and arg[0][0] == "[":
-            yield from _flatten(arg[0][2], resolve, enum, limit)
+            yield from _flatten(arg[0][2], resolve, enum, limit, builder)
         elif len(arg) == 2 and arg[0][0] in ("array_merge", "array") and arg[1][0] == "(":
-            yield from _flatten(arg[1][2], resolve, enum, limit)
-        elif len(arg) == 4 and arg[0][0] in ("$this", "self", "parent") and arg[3][0] == "(" and resolve:
-            yield from resolve(arg[2][0], arg[3][2])
+            yield from _flatten(arg[1][2], resolve, enum, limit, builder)
+        elif (len(arg) == 4 and _names(arg[:2]) in (["$this", "->"], ["self", "::"], ["parent", "::"])
+              and arg[3][0] == "(" and resolve):
+            yield from resolve(arg[0][0], arg[2][0], arg[3][2])
         elif len(arg) == 4 and [n[0] for n in arg[:3]] == ["Rule", "::", "in"] and arg[3][0] == "(":
             values = arg[3][2]
             if len(values) == 1 and values[0][0] == "[":
@@ -214,13 +341,23 @@ def _flatten(items, resolve, enum=None, limit=None):
                     if all(options):
                         yield "in:" + ",".join(name for name, _ in options), arg[0][1], None, [
                             ref for _, ref in options]
+        elif builder:
+            yield from builder(arg)
 
 
-def _helper(parameters, block, supplied):
+def _helper(parameters, block, supplied, builder):
     # Only a literal return or a single boolean branch appending one rule per arm.
     text = [n[0] for n in block]
-    if text == ["return", "[", ";"]:
-        return list(_flatten(block[1][2], None))
+    if not parameters and not supplied and len(text) == 3 and text[0] == "return" and _literal(text[1]):
+        return list(_flatten(block[1:2], None))
+    if text[-3:] == ["return", "[", ";"]:
+        args = list(_split(parameters))
+        if not sum(not _contains(arg, "=") for arg in args) <= len(list(_split(supplied))) <= len(args):
+            return []
+        if (len(block) > 3 and (text[-4] != ";" or
+                not all(_detached(item, "") for item in _split(block[:-3], ";")))):
+            return []
+        return list(_flatten(block[-2][2], None, builder=builder))
     if (len(text) != 12 or text[1:9] != ["=", "[", ";", "if", "(", "{", "else", "{"] or
             text[9:] != ["return", text[0], ";"]):
         return []
@@ -353,6 +490,40 @@ def _definition(index, file, methods, local, kind):
     return matches[0]
 
 
+def _ancestor(index, file, scope, method):
+    """Follow an unambiguous class chain to the nearest visible method."""
+    refs = []
+    visited = {id(scope)}
+    for _ in range(8):
+        if not scope.parent or scope.ambiguous or scope.kind != "class":
+            break
+        file, scope = _definition(index, file, scope, scope.parent, "class")
+        if scope.ambiguous or method in scope.private or id(scope) in visited:
+            break
+        visited.add(id(scope))
+        refs.append((file, scope.line))
+        if method in scope:
+            return file, scope, refs
+        if scope.uses_traits or method.lower() in scope.declared:
+            break
+    raise ValueError()
+
+
+def _local_method(index, file, scope, name):
+    """Resolve a call from the receiver, preserving the nearest override."""
+    if name in scope:
+        return file, scope, []
+    if name.lower() in scope.declared:
+        raise ValueError()
+    if not scope.uses_traits:
+        return _ancestor(index, file, scope, name)
+    traits = [_definition(index, file, scope, ref, "trait") for ref in scope.traits]
+    options = [(f, trait) for f, trait in traits if name in trait and not trait.ambiguous]
+    if len(options) != 1:
+        raise ValueError()
+    return *options[0], []
+
+
 class _Constants:
     """Resolve scalar symbols without loading PHP code or guessing a class by its basename."""
     def __init__(self, index):
@@ -468,7 +639,7 @@ def _common_literals(left, right):
 
     a, b = literals(left), literals(right)
     common = [key for key in a if key in b]
-    if "required" in common and "sometimes" in a.keys() | b.keys():
+    if "required" in common and _guards_presence(a.keys() | b.keys()):
         common.remove("required")
     if not common:
         return [], []
@@ -507,7 +678,165 @@ def _map_intersection(left, right):
     return result
 
 
-def _request_map(index, file, methods, symbols, gap=None):
+def _config_keys(index, src, tokens):
+    """Resolve local configuration keys without exposing values or executing helpers."""
+    names = _names(tokens)
+    if (names == ["collect", "(", "->", "keys", "("] and not tokens[-1][2]
+            or names == ["array_keys", "("]):
+        inner = tokens[1][2]
+    else:
+        raise ValueError()
+    if _names(inner) != ["config", "("] or len(inner[1][2]) != 1:
+        raise ValueError()
+    parts = _literal(inner[1][2][0][0]).split(".")
+    if not 1 <= len(parts) <= 6 or not all(_safe(name) for name in parts):
+        raise ValueError()
+    # The nearest project root wins. Do not search by filename across sibling apps.
+    path = src.split("/")[:-1]
+    for i in range(len(path), -1, -1):
+        file = "/".join(path[:i]+["config", parts[0]+".php"])
+        if file in index:
+            break
+    else:
+        raise ValueError()
+    if not isinstance(index[file], _Config):
+        raise ValueError()
+    scope, entries = index[file].declarations()
+    refs = [(src, tokens[0][1])]
+    for requested in [*parts[1:], None]:
+        fields = {}
+        for pair in _split(entries):
+            key, row, links = index.symbols.entry(file, scope, pair)
+            if key in fields or len(fields) >= 128:
+                raise ValueError()
+            fields[key] = row[2:], [(file, pair[0][1]), *links]
+        if requested is None:
+            if not fields or len(fields) > 32 or not all(_safe(k) for k in fields):
+                raise ValueError()
+            for _, links in fields.values():
+                refs.extend(links)
+            return list(fields), refs
+        if requested not in fields:
+            raise ValueError()
+        value, links = fields[requested]
+        if _names(value) != ["["]:
+            raise ValueError()
+        refs.extend(links)
+        entries = value[0][2]
+
+
+def _config_directives(index, src, expr, variables):
+    """Recognize a comma join of a config key set in the last in: directive."""
+    if len(expr) < 4 or expr[1][0] != ".":
+        return None
+    text = _literal(expr[0][0])
+    if not text or text.split("|")[-1] != "in:" or "regex:" in text or "'" in text:
+        return None
+    tail = expr[2:]
+    if _names(tail[-3:]) == ["->", "implode", "("] and len(tail[-1][2]) == 1:
+        separator, keys, method = tail[-1][2][0], tail[:-3], "collect"
+    elif _names(tail) == ["implode", "("] and _names(tail[1][2][1:2]) == [","]:
+        separator, keys, method = tail[1][2][0], tail[1][2][2:], "array_keys"
+    else:
+        return None
+    if not keys or _literal(separator[0]) != ",":
+        return None
+    lines = ()
+    if len(keys) == 1 and keys[0][0] in variables:
+        keys, lines = variables[keys[0][0]]
+    if not keys or keys[0][0] != method:
+        return None
+    try:
+        values, refs = _config_keys(index, src, keys)
+    except (ValueError, IndexError, KeyError):
+        return None
+    refs.extend((src, line) for line in lines)
+    return [("'" + text + ",".join(values) + "'", expr[0][1], None)], refs
+
+
+def _preparation(program, src, gap):
+    """Track local directives up to a literal return, joining both arms of each if."""
+    budget = [160]
+
+    def visit(block, env):
+        i = 0
+        while i < len(block):
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError()
+            name, line, _ = block[i]
+            if _names(block[i:i+3]) == ["if", "(", "{"]:
+                guard = block[i+1][2]
+                for key in list(env):
+                    if _contains(guard, key):
+                        env.pop(key)
+                left = visit(block[i+2][2], env.copy())
+                i += 3
+                right = env
+                if _names(block[i:i+2]) == ["else", "{"]:
+                    right = visit(block[i+1][2], env.copy())
+                    i += 2
+                env = {}
+                for var in sorted(left.keys() & right.keys()):
+                    a, refs = left[var]
+                    b, other = right[var]
+                    if a == b:
+                        env[var] = a, refs | other
+                    else:
+                        common, lines = _common_literals(a, b)
+                        if common:
+                            env[var] = common, refs | other | set(lines) | {line}
+                gap(src, line, "conditional-locals")
+                continue
+            end = next((j for j in range(i, len(block)) if block[j][0] == ";"), None)
+            if end is None or not name.startswith("$"):
+                raise ValueError()
+            statement, i = block[i:end], end + 1
+            append = _names(statement[1:3]) == [".", "="]
+            if not append and _names(statement[1:2]) != ["="]:
+                raise ValueError()
+            expr = statement[3 if append else 2:]
+            if not expr or expr[0][0] == "&" or _contains(expr, "{") or _contains(expr, "return"):
+                raise ValueError()
+            if len(expr) == 1 and expr[0][0] in env and not append:
+                value, refs = env[expr[0][0]]
+                env[name] = value, refs | {line}
+                continue
+            # An opaque use may pass a variable by reference.
+            for key in list(env):
+                if _contains(expr, key):
+                    env.pop(key)
+            prior = env.pop(name, None)
+            if append:
+                if not prior or len(prior[0]) != 1:
+                    continue
+                base, refs = prior
+                text, suffix = _literal(base[0][0]), _literal(expr[0][0])
+                if not text or not suffix.startswith("|"):
+                    continue
+                # A branch join may have discarded a conditional "sometimes".
+                # Only form a new directive string from an exact literal.
+                if len(expr) == 1 and "'" not in suffix and len(refs) == 1:
+                    env[name] = [("'" + text + suffix + "'", line, None)], refs | {line}
+                elif _static_prefix(expr) == [""]:
+                    gap(src, line, "scoped-append")
+                    env[name] = base, refs | {line}
+                continue
+            arms = _ternary(expr)
+            if arms:
+                gap(src, line, "conditional-directives")
+                common, lines = _common_literals(*arms)
+                if common:
+                    env[name] = common, set(lines)
+            elif (len(expr) == 1 and (_literal(expr[0][0]) or expr[0][0] == "[")
+                  or _static_prefix(expr) or expr[0][0] in ("collect", "array_keys")):
+                env[name] = expr, {line}
+        return env
+
+    return visit(program, {})
+
+
+def _request_map(index, file, methods, symbols, gap=None, inherited=None):
     """Resolve a bounded subset of PHP maps with last-key-wins and explicit removals."""
     if gap is None:
         gap = lambda *args: None
@@ -528,14 +857,37 @@ def _request_map(index, file, methods, symbols, gap=None):
         if names == ["["]:
             result = {}
             for pair in _split(expr[0][2]):
+                if pair[0][0] == "...":
+                    result.update(child(pair[1:]))
+                    continue
                 if prefix and pair[0][0].startswith('"' + prefix[0]):
                     raw, line, _ = pair[0]
                     key = prefix[1] + raw[len(prefix[0])+1:-1]
                     if re.fullmatch(r"[a-zA-Z0-9_.]+", key):
                         pair = [("'" + key + "'", line, None)] + pair[1:]
                 field, pair, refs = symbols.entry(src, scope, pair)
-                exprs = variables.get(pair[2][0], []) if len(pair) == 3 else pair[2:]
-                options = _ternary(exprs)
+                if len(pair) == 3 and pair[2][0] in variables:
+                    directives, lines = variables[pair[2][0]]
+                    refs.extend((src, n) for n in lines)
+                    pair = pair[:2] + directives
+                configured = _config_directives(index, src, pair[2:], variables)
+                if configured:
+                    gap(src, pair[0][1], "check-config-overrides")
+                    directives, links = configured
+                    refs.extend(links)
+                    pair = pair[:2] + directives
+                elif (len(pair) >= 7 and pair[3][0] == "." and pair[-2][0] == "::"
+                      and _literal(pair[2][0]).split("|")[-1] == "in:"):
+                    try:
+                        key, links = symbols.key(src, scope, pair[4:])
+                    except ValueError:
+                        pass
+                    else:
+                        if _safe(key):
+                            refs.extend(links)
+                            text = _literal(pair[2][0]) + key
+                            pair = pair[:2] + [("'" + text + "'", pair[2][1], None)]
+                options = _ternary(pair[2:])
                 if options:
                     gap(src, pair[0][1], "conditional-directives")
                     common, lines = _common_literals(*options)
@@ -556,8 +908,9 @@ def _request_map(index, file, methods, symbols, gap=None):
                 or names[1] != "::" and names[:2] != ["$this", "->"]):
             raise ValueError()
         receiver, name = names[0], names[2]
+        via = []
         if receiver == "parent" and scope.parent:
-            target, cls = _definition(index, src, scope, scope.parent, "class")
+            target, cls, via = _ancestor(index, src, scope, name)
         elif receiver == "static":
             # A declaration candidate on the concrete owner only. Never pick an
             # inherited or overridden method by guessing a runtime receiver.
@@ -575,19 +928,13 @@ def _request_map(index, file, methods, symbols, gap=None):
             if (cls.ambiguous or name not in cls.static
                     or cls is not scope and (name in cls.private or name in cls.protected)):
                 raise ValueError()
-        elif name in scope:
-            target, cls = src, scope
-        elif receiver == "$this" and scope.kind == "trait" and name in methods:
-            target, cls = file, methods
+        elif receiver == "$this" and name not in scope.private:
+            target, cls, via = _local_method(index, file, methods, name)
         else:
-            candidates = [_definition(index, src, scope, trait, "trait") for trait in scope.traits]
-            options = [(f, obj) for f, obj in candidates if name in obj]
-            if len(options) != 1:
-                raise ValueError()
-            target, cls = options[0]
-        if name not in cls or (target, name) in path:
+            target, cls, via = _local_method(index, src, scope, name)
+        if name not in cls or (id(cls), name) in path:
             raise ValueError()
-        return method(target, cls, name, path + [(target, name)], chain + [(src, expr[0][1])])
+        return method(target, cls, name, path + [(id(cls), name)], chain + [(src, expr[0][1])] + via)
 
     def method(src, scope, name, path, chain):
         params, body = scope[name]
@@ -603,12 +950,12 @@ def _request_map(index, file, methods, symbols, gap=None):
                 result[field] = ((src, entries[0], chain, [], scope)
                                  if all(entries) and all(p == entries[0] for p in entries) else None)
             return result
-        # A preparatory branch may resolve the current entity. Never flatten
-        # alternate returns, rule mutations or conditional return statements.
         offset = next((i for i, n in enumerate(body) if n[0] == "return"), None)
-        if (offset and body[offset-1][0] == "{" and offset+1 < len(body) and body[offset+1][0] == "["
-                and not any(_contains(n[2], "return") for n in body[:offset] if n[2])):
-            body = body[offset:]
+        if offset and _names(body[offset:]) == ["return", "[", ";"]:
+            if _contains(body[:offset], "return"):
+                raise ValueError()
+            variables = _preparation(body[:offset], src, gap)
+            return resolve(body[offset+1:offset+2], src, scope, path, chain, variables, default)
         statements = list(_split(body, ";"))
         if not statements or statements[-1][0][0] != "return":
             raise ValueError()
@@ -630,10 +977,12 @@ def _request_map(index, file, methods, symbols, gap=None):
             return result
         if any(len(p) < 3 or not p[0][0].startswith("$") or p[1][0] != "=" for p in prefix):
             raise ValueError()
-        variables = {statement[0][0]: statement[2:] for statement in prefix}
+        variables = _preparation(body[:offset], src, gap) if prefix else {}
         return resolve(value, src, scope, path, chain, variables, default)
 
-    result = method(file, methods, "rules", [(file, "rules")], [])
+    origin, scope, via = inherited or (file, methods, [])
+    chain = [(file, methods.line), *via] if inherited else []
+    result = method(origin, scope, "rules", [(id(scope), "rules")], chain)
     return {key: value for key, value in result.items() if value}
 
 
@@ -643,9 +992,21 @@ def _contains(tokens, token):
 
 def _string_inputs(methods):
     """Corroborate the unit of untyped bounds, without assuming input reachability."""
-    if "getAll" not in methods:
-        return {}
     result = {}
+    for name in methods.return_strings:
+        params, block = methods[name]
+        if params or _names(block[:1]) != ["return"]:
+            continue
+        expr = block[1:]
+        if expr and expr[0][0] == "(" and _names(expr[0][2]) == ["string"]:
+            expr = expr[1:]
+        if _names(expr) != ["$this", "->", "get", "(", ";"]:
+            continue
+        args = list(_split(expr[3][2]))
+        if args and len(args[0]) == 1 and _literal(args[0][0][0]) == name:
+            result[name] = expr[0][1]
+    if "getAll" not in methods:
+        return result
 
     def visit(tokens):
         for token, line, group in tokens:
@@ -703,6 +1064,7 @@ class PHPIndex(dict):
     def link(self):
         self.symbols = _Constants(self)
         self.references = {}
+        self.inherited = {}
         lookup = {}
         for file, data in self.items():
             for _, scope in data.values():
@@ -712,6 +1074,21 @@ class PHPIndex(dict):
                     if kind == "class" and any("rules" in m for _, m in items)}
         if not declared:
             return
+        for file, classes in self.items():
+            for parent, child in classes.values():
+                if (not parent or child.abstract or child.uses_traits or child.kind != "class"
+                        or "rules" in child.declared or len(lookup["class", child.identity]) != 1):
+                    continue
+                try:
+                    ancestor = _ancestor(self, file, child, "rules")
+                except ValueError:
+                    continue
+                _, base, _ = ancestor
+                args, body = base["rules"]
+                if args or "rules" in base.protected or _contains(body, "static"):
+                    continue
+                self.inherited[id(child)] = ancestor
+                declared.add(child.identity)
         for source, classes in self.items():
             for _, scope in classes.values():
                 for args, _ in scope.values():
@@ -948,7 +1325,7 @@ def _shared_rules(paths, operation, gap):
         common = [text for (name, text), hits in result.items() if name == field and hits == present]
         if not common:
             continue
-        if any(any(t == "sometimes" for t, _, _ in _flatten(p[2:], None)) for p in pairs) and "required" in common:
+        if "required" in common and _guards_presence(t for p in pairs for t, _, _ in _flatten(p[2:], None)):
             common.remove("required")
         gap(pairs[0][0][1])
         for text in common:
@@ -968,14 +1345,18 @@ def php_rules(index, file, action, gap):
             continue
         if isinstance(methods, _SimpleValidatorMethods):
             yield from _object_rules(file, owner, methods, gap)
-        if "rules" not in methods:
+        inherited = index.inherited.get(id(methods))
+        if "rules" not in methods and not inherited:
             continue
-        _, body = methods["rules"]
+        _, body = (inherited[1] if inherited else methods)["rules"]
         try:
-            mapping = _request_map(index, file, methods, symbols, gap)
+            mapping = _request_map(index, file, methods, symbols, gap, inherited)
             items = [(key, src, pair, chain, action(owner), refs, owner_scope)
                      for key, (src, pair, chain, refs, owner_scope) in mapping.items()]
         except ValueError:
+            if inherited:
+                gap(file, methods.line, "dynamic-inherited-request")
+                continue
             gap(file, body[0][1], "dynamic-request")
             try:
                 delegated, linked = [], []
@@ -996,21 +1377,26 @@ def php_rules(index, file, action, gap):
         string_fields = _string_inputs(methods)
         routes = _route_inputs(file, methods, symbols)
 
-        def resolve(name, supplied):
-            candidates = [(file, methods[name])] if name in methods else [
-                (f, data[parent][1][name]) for f, data in index.items()
-                if parent in data and name in data[parent][1] and f.split("/")[0] == file.split("/")[0]]
-            if len(candidates) == 1:
-                src, method = candidates[0]
-                values = _helper(*method, supplied)
+        def resolve(receiver, name, supplied):
+            src, cls, via = definition, owner_scope, []
+            if receiver == "$this" and name not in cls.private:
+                src, cls = file, methods
+            try:
+                if receiver == "parent":
+                    src, cls, via = _ancestor(index, src, cls, name)
+                else:
+                    src, cls, via = _local_method(index, src, cls, name)
+                values = _helper(*cls[name], supplied, lambda arg: _builder(index, src, cls, arg))
                 if values:
-                    for value, line, _ in values:
-                        yield value, line, src
+                    for value, line, _, *additional in values:
+                        yield value, line, src, via, *additional
                     return
+            except ValueError:
+                pass
             gap(file, body[0][1], "dynamic-helper")
 
         for field, definition, pair, chain, operation, refs, owner_scope in items:
-            contact = field in ("phone", "address", "email", "mobile")
+            contact = field in ("phone", "address", "email", "mobile", "username")
             flag = re.fullmatch(r"(?:default|use|has|is)_(?:email|phone|address|mobile)", field)
             if not (contact or flag or
                     all(k == "*" or _safe(k) for k in field.split(".")) and len(field) <= 128):
@@ -1044,7 +1430,20 @@ def php_rules(index, file, action, gap):
                     pass
                 return None
 
-            pieces = list(_flatten(pair[2:], resolve, enum, limit))
+            pieces = list(_flatten(pair[2:], resolve, enum, limit,
+                                   lambda arg: _builder(index, definition, owner_scope, arg)))
+            current = False
+            if (operation == "update" and not pieces and len(pair) == 8 and pair[3][0] == "."
+                    and _names(pair[5:]) == ["::", "id", "("] and not pair[7][2]
+                    and not owner_scope.ambiguous
+                    and owner_scope.resolve(pair[4][0]) == "Illuminate\\Support\\Facades\\Auth"):
+                raw = _literal(pair[2][0])
+                tokens = raw[:-1].split("|")
+                if (raw.endswith(",") and "regex:" not in raw and
+                        re.fullmatch(r"unique:\w+," + re.escape(field), tokens[-1])):
+                    pieces = [(term, pair[2][1], None) for term in tokens]
+                    current = True
+                    gap(definition, pair[0][1], "check-unique-exception")
             if not pieces and action(owner) == "update":
                 pieces = _format_update(pair[2:])
                 if pieces:
@@ -1056,16 +1455,19 @@ def php_rules(index, file, action, gap):
                 refs = evidence.union(*extra)
                 kind, _, arg = text.partition(":")
                 if kind in ("required", "nullable") and not arg:
-                    if kind == "required" and "sometimes" in kinds:
+                    if kind == "required" and _guards_presence(kinds):
                         gap(src or definition, line, "conditional-presence")
                         continue
                     value = True
                 elif kind == "unique" and re.fullmatch(r"\w+(?:,\w+)?", arg):
                     value = True
+                elif kind == "scoped_unique" and extra and extra[-1] and not arg:
+                    value = True
+                    gap(src or definition, line, "check-unique-filter")
                 elif kind in ("min", "max") and re.fullmatch(r"-?\d{1,20}", arg):
                     if "string" in kinds:
                         kind += "_length"
-                    elif field in string_fields and kinds.isdisjoint({"numeric", "integer", "file", "array"}):
+                    elif field in string_fields and kinds.isdisjoint({"numeric", "integer", "file", "image", "array"}):
                         refs.add((file, string_fields[field]))
                         gap(file, string_fields[field], "check-conversion-scope")
                         kind += "_length"
@@ -1079,6 +1481,9 @@ def php_rules(index, file, action, gap):
                     continue
                 if src or line != pair[0][1]:
                     refs.add((src or definition, line))
-                yield dict(owner=owner, field=field, line=chain[0][1] if chain else pair[0][1],
+                item = dict(owner=owner, field=field, line=chain[0][1] if chain else pair[0][1],
                            action=operation, layer="request", rule=kind, value=value,
                            references=sorted(refs), consumers=usage)
+                if current and kind == "unique":
+                    item["unique_scope"] = "ignore-current"
+                yield item

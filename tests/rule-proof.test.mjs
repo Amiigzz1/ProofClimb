@@ -7,7 +7,7 @@ const python = (process.platform === 'win32' ? ['python', 'python3'] : ['python3
   .find(exe => spawnSync(exe, ['-I', '-B', '-c', 'import sys; sys.exit(sys.version_info < (3,9))'],
     { timeout: 10000 }).status === 0)
 
-for (const suite of ['php_links', 'rule_proofs', 'rule_trials']) {
+for (const suite of ['php_links', 'rule_proofs', 'rule_trials', 'php_values', 'constraints']) {
   test('field rule evidence / ' + suite, { skip: python ? false : 'Requires Python 3.9+' }, () => {
     const path = fileURLToPath(new URL('./' + suite + '.py', import.meta.url))
     const result = spawnSync(python, ['-I', '-B', path], { encoding: 'utf8', timeout: 60000 })

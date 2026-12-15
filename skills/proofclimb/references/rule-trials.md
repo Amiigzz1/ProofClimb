@@ -70,3 +70,21 @@ A PHP test harness can accept the ordered inputs as JSON, use the project's orig
 - A matched result needs both accepted and rejected cases. Nullable checks observe null acceptance only and remain one-sided. Conflicts, unsupported rules such as uniqueness, numeric choice coercion and unbounded inputs need independent fixtures. Empty selections do not run.
 - A batch is limited to 2,048 inputs and 4 MiB of serialized checks. Synthetic boundary strings stop at 4,096 characters. Split the reviewed selection when a budget is reached.
 - Report mismatches, skipped cases, gaps and one-sided results explicitly. Validating a single constraint can accept an input rejected by the full field. Confirm with the original suite and [workflow checks](autoflow.md) before changing a business rule.
+
+## Prioritize a rerun and review the remaining claims
+
+~~~python
+from business_rules import RuleIndex
+from rule_trials import changed_rules, design
+
+index = RuleIndex()
+before = index.scan(root)
+# After a separately approved edit, rescan all file digests.
+after = index.scan(root)
+delta = changed_rules(before, after)
+proposal = design(after, delta["selected"])
+~~~
+
+Keep both snapshots. Review previous-only indices against the old report for removals or changed evidence. The shortlist compares complete records including consumers and test references. Changed gaps, conflicts or grouped constraints widen it to all current rules. Recheck all affected workflows if a dependency may be outside these records, an environment changed, or a source limit was reached. An empty selection gives no new execution evidence. Never carry forward a pass automatically.
+
+Use independent expectations fixed before scanning. Compare field, owner, operation, rule, value, native type and scope. List additional declarations separately and inspect their source lines or run isolated native checks. Keep unresolved cases in the denominator for coverage reporting. Do not assign correctness to ungraded findings. Record first scan, repeated scan, verification time, CPU and paid calls separately. Store local source fingerprints with the measurements.

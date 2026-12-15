@@ -17,11 +17,12 @@ def _digest(obj):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-def _cases(rule, value, field):
+def _cases(rule, value, field, *, types=None, default=False):
     # Each item specifies a test stimulus and a single-constraint expectation.
     if rule == "required" and value is True:
         good = 1 if field == "id" or field.endswith("_id") else "sample"
-        return [("present", good, True), ("omitted", None, False), ("blank", "", False)]
+        missing = [] if default else [("omitted", None, False)]
+        return [("present", good, True), *missing, ("blank", "", False)]
     if rule == "nullable" and value is True:
         return [("null", None, True)]
     if rule in ("min", "max", "min_length", "max_length") and type(value) is int:
@@ -33,7 +34,16 @@ def _cases(rule, value, field):
         if max(map(abs, numbers)) <= 2 ** 53 - 1:
             return [("boundary", numbers[0], True), ("outside", numbers[1], False)]
     if rule == "choices" and type(value) is list and 0 < len(value) <= 128:
-        # The extractor serializes stored keys as strings. Leave numeric coercion to review.
+        # Restore explicit integer keys only. Ambiguous numeric text needs review.
+        if types is not None:
+            if (types != ["int"] * len(value) or not all(
+                    type(v) is str and len(v) <= 16 and v.removeprefix("-").isascii()
+                    and v.removeprefix("-").isdigit() and str(int(v)) == v
+                    and abs(int(v)) < 2 ** 53 for v in value)):
+                return []
+            keys = dict.fromkeys(map(int, value))
+            outside = next(n for n in range(len(keys) + 1) if n not in keys)
+            return [("member", v, True) for v in keys] + [("nonmember", outside, False)]
         if not all(type(v) is str and v and len(v) <= 96 for v in value):
             return []
         if any(v.lstrip("-").isdigit() for v in value):
@@ -41,6 +51,31 @@ def _cases(rule, value, field):
         outside = next("other" + str(n) for n in range(len(value) + 1) if "other" + str(n) not in value)
         return [("member", v, True) for v in dict.fromkeys(value)] + [("nonmember", outside, False)]
     return []
+
+
+def changed_rules(previous, current):
+    """Prioritize changes for a focused rerun. Never carry forward a pass.
+
+    Match whole evidence records, including dependencies and candidate tests.
+    Preserve multiplicity and surface removals separately by previous index.
+    Caller must review gaps and unrelated runtime changes before selection.
+    """
+    from collections import defaultdict, deque
+    prior = defaultdict(deque)
+    for i, row in enumerate(previous["rules"]):
+        prior[_digest(row)].append(i)
+    changed = []
+    for i, row in enumerate(current["rules"]):
+        hits = prior.get(_digest(row))
+        if hits:
+            hits.popleft()
+        else:
+            changed.append(i)
+    removed = sorted(i for group in prior.values() for i in group)
+    review = ("conflicts", "reached", "gaps", "group_constraints")
+    wider = any(previous.get(k) != current.get(k) for k in review)
+    return dict(selected=list(range(len(current["rules"]))) if wider else changed,
+                previous_only=removed, expanded=wider, decision="review")
 
 
 def design(report, selected=None):
@@ -55,7 +90,8 @@ def design(report, selected=None):
     count = size = 0
     for i in ids:
         row = rules[i]
-        probes = _cases(row["rule"], row["value"], row["field"])
+        probes = _cases(row["rule"], row["value"], row["field"],
+                        types=row.get("choice_types"), default=row.get("has_default", False))
         if i in conflict or not probes:
             skipped.append(dict(source=i, reason="conflict" if i in conflict else "manual-probe"))
             continue
@@ -87,11 +123,13 @@ def run(root, plan, pin, validate, *, index=None):
     if not callable(validate) or not isinstance(plan, dict) or not plan.get("cases"):
         raise ValueError("Provide a nonempty plan and a trusted validation adapter")
     index = index or RuleIndex()
-    def current():
-        return (plan.get("pin") == pin and _digest({k: v for k, v in plan.items() if k != "pin"}) == pin
-                and design(index.scan(root), plan["selected"])["pin"] == pin)
+    def intact():
+        return plan.get("pin") == pin and _digest({k: v for k, v in plan.items() if k != "pin"}) == pin
 
-    if not current():
+    if not intact():
+        raise ValueError("Plan or selected source changed before validation")
+    before = index.scan(root)
+    if design(before, plan["selected"])["pin"] != pin:
         raise ValueError("Plan or selected source changed before validation")
     inputs = [dict(check["identity"], value=case["value"], missing=case["probe"] == "omitted")
               for check in plan["checks"] for case in check["cases"]]
@@ -101,7 +139,10 @@ def run(root, plan, pin, validate, *, index=None):
     if (type(outcomes) is not list or len(outcomes) != plan["cases"]
             or not all(type(v) is bool for v in outcomes)):
         raise ValueError("Expected exactly one boolean per case")
-    if not current():
+    # Re-read every file. The pinned plan was already derived before the
+    # adapter ran, so the same snapshot does not need a second expansion.
+    after = index.scan(root)
+    if not intact() or dict(after, reused=0) != dict(before, reused=0):
         raise ValueError("Sources or plan changed during validation")
     results = []
     cursor = 0
