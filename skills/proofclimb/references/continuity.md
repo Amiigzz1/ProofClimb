@@ -38,6 +38,44 @@ Before editing, collect named assertions from the issue, client code, native tes
 - Use a nonempty prefix with a valid persisted history, then two or more steps. The planner keeps the original, omits and repeats each step, retries later, swaps neighbors and adds both replacements and follow-ups for declared alternatives. It removes identical sequences per history. Treat a newly impossible sequence as a test of the defined rejection behavior. If the domain cannot judge it, narrow the plan before freezing or keep that question open.
 - The fresh path starts empty and executes prefix plus steps. Resume loads the prior writer's snapshot directly. Rebuild uses the prior writer's log. With rollback enabled the old reader opens a snapshot produced by the new writer after the prefix, then processes the steps. Include prefixes with new data if rollback must cover new records. Declare unsupported rollback explicitly when out of scope. Compare each path to its own independent expectations. Equal final states can hide different histories.
 
+## Explore within a budget
+
+For timing, transfers and ownership changes, run `node examples/continuity/demo.mjs --transfer` from the distribution root. The reference moves a ticket between desks and keeps the earned credit with the original desk. A faulty version silently moves both. The total still agrees. The individual desk read catches it. Inspect `examples/continuity/transfer.json` and `desks.mjs` for the complete example.
+
+Start with the reviewed histories. Change `version` to 2 and add this top-level object, substituting your actions. Existing version 1 policies keep their original plan, receipts and limits. Changing version or settings requires new evidence and a new pin. Keep previous pins and receipts.
+
+```json
+{ "explore": {
+  "seed": 731,
+  "actions": ["open", "pause", "resume", "stamp", "move", "west", "east", "settle"],
+  "transfers": [{"setup": ["open", "stamp"], "transfer": "move", "from": "west", "to": "east"}],
+  "maxPaths": 160,
+  "maxActions": 1200,
+  "retain": true
+} }
+```
+
+1. **Define the action vocabulary.** Give 2–128 distinct tokens including every prefix, tail and alternative. Each action must have an observable result in every reachable state, including valid rejections. Choose a 32-bit unsigned integer seed before execution. The planner mixes targeted edits, other save points on the same history and seeded samples of the tail. It selects optional groups by newly covered edit types, adjacent actions and save boundaries per logical action, using stable order for ties. This estimates variety. It cannot know which failures matter most.
+2. **Model a handoff.** Give up to 12 transfers, or `[]` when irrelevant. Supply a setup token or a sequence of 1–24 actions, one handoff token and two distinct read-only tokens for the former and new parties. Use a known accepted setup. Observe the identity, both readbacks, earned amounts, pending activity and original attribution in separate fields. For each transfer the planner requires a no-transfer control plus saves immediately before and after it. Optional probes reverse read order, repeat the transfer or read before moving. Model the reverse transfer separately when meaningful.
+3. **Choose a budget.** Use `retain: true` for acceptance. All previous version 1 scenarios for those histories run first. In diagnostic runs only, `false` keeps original sequences and mandatory transfer controls while ranking the rest. Replace no existing release checks with a diagnostic subset. The planner refuses a budget below mandatory work. It keeps complete reader groups, consuming 3 paths each or 4 with rollback. `maxPaths` is 1–512, `maxActions` is 1–32768. A logical action includes writing a prefix once per path even when the helper caches it. The 4096-observation cap and file limits still apply. Inspect `selection` for required groups, selected and offered counts by method, omitted groups and spent actions. Split a plan if an important case is missing. Increase coverage with a separately pinned seed while keeping the failed seed.
+4. **Check the evidence.** Compare opening rows as well as follow-ups. For version 2, use the group's `fixture` as the key in `fixtures`. Generate the old snapshot and replay log from the actual path prefix. Identical prefixes must carry the same digest. Fresh `steps` already include the prefix. A `transfer` index refers to the entry in the policy. `lock.readers` compares each of the last two reads with its no-transfer control. `shared` flags changes identical across both readers. `unobserved` means no reader-specific difference was demonstrated for that side. This is normal for some intentionally unchanged fields. Check separately that the read tokens worked and the transfer was accepted. Compare an intentionally wrong alternative. `challenge.transfers` reports mismatches on those paths without exposing raw values. A global change or a passing receipt alone cannot establish correct attribution.
+
+### Reproduce an exposed alternative
+
+Run this for each isolated faulty build when trusted synchronous adapters are available. The JSON CLI only compares supplied evidence. The optional JavaScript helper executes local code, so review adapters first, use synthetic stores and disable real effects. Use the same implementations as the receipts. The module path below is relative to the skill root. Adjust the import to your driver location.
+
+```js
+import { reproduce } from './scripts/continuity.mjs'
+
+const result = reproduce(policyFile, beforeFile, expectedFile, pin, variantFile,
+  { legacy: oldWriter, expected: reference, variant: faultyBuild }, 128)
+console.log(result.witness, result.reproduction)
+```
+
+The helper verifies the lock and replays the shortest recorded failing prefix against the exact observations. It tries ordered subsequences from shortest to longest. It keeps the reader lane, the side of the save point, the last failing action or opening, the first different fields and their expected and observed values. It rechecks the chosen replay, including fixture stability. A setup error or drift interrupts the check. Keep it unresolved and investigate. The result contains tokens and a digest, with raw observations kept private.
+
+The budget allows 1–4096 reduction trials per alternative, default 128, plus the original replay and final check. `exhausted: true` leaves minimality open. `shortestSubsequence: true` applies only within that witness and failure definition. It cannot prove a globally shortest history or the root cause. A survivor has no reproduction. Preserve the original failure alongside the reduced case, add it to regression tests and recheck on the actual combined code.
+
 ## Capture and verify
 
 Use these commands after `node scripts/hc.mjs` from the installed skill. Keep the printed lock digest in the approved plan or another independent record. Regenerating it on a changed expectation silently changes the question.
@@ -65,11 +103,11 @@ The CLI accepts native receipts in UTF-8 JSON. Each has exactly these fields.
 | `actor`, `execution` | Named collector and unique run ID. Use lowercase labels starting with a letter, up to 64 characters, with digits, dot, dash or underscore. |
 | `revision`, `suite`, `environment` | Lowercase SHA-256 digests of the tested revision, frozen fixture and test suite, and runtime settings. Use the same suite and environment for every collector. |
 | `plan` | The generated `plan_sha256`. |
-| `fixtures` | Object keyed by history ID. Bind each exact old snapshot together with its replay log using one consistent SHA-256 encoding. |
+| `fixtures` | Object keyed by history ID for version 1 or by path group fixture ID for version 2. Bind each exact old snapshot together with its replay log using one consistent SHA-256 encoding. |
 | `rows` | Object keyed by every generated path ID. Each array contains an opening observation followed by one after each action in the path's `steps`. Each observation has exactly the declared check keys. Use explicit JSON null for a meaningful absent result, never for a skipped check. |
 
 Observe stable identities, ordered effects, persisted readbacks and client-visible errors. Omit volatile timestamps only by prior agreement. For exact decimals, large integers or byte strings use canonical strings. A fixture or setup error must abort collection. A business rejection is an ordinary observable result. Show unchanged state and side effects.
 
 For a synchronous JavaScript application import `capture(policy, metadata, oldWriter, subject)` from `scripts/continuity.mjs`. Pass the first five receipt fields as metadata. The helper constructs plan, fixtures and rows. See the distribution's `examples/continuity/meter.mjs` for the complete adapter. Supply `initial()`, `step(state, token)` returning `{state, effect}`, `snapshot(state)`, `log(state)`, `resume(snapshot)`, `rebuild(events)` and `observe(state, effect)`. At opening the effect is null. Return detached plain JSON values and use fresh stores. For a real application the driver must exercise its actual serializer, old reader and replay path.
 
-Plans allow 1–24 histories, prefixes of 1–32 actions, 2–24 steps, up to 6 alternatives per token, 48 checks and 256 files. Split large jobs at 512 paths, 4096 observations or 1 MiB per JSON file. Keep nesting within 24 levels including the receipt. Preserve at least one cross-boundary history per relevant interaction. The command refuses oversize studies instead of silently truncating coverage.
+Plans allow 1–24 histories, prefixes of 1–32 actions, 2–24 steps, up to 6 alternatives per token, 48 checks and 256 files. Split large jobs at 512 paths, 4096 observations or 1 MiB per JSON file. Keep nesting within 24 levels including the receipt. Preserve at least one cross-boundary history per relevant interaction. Version 1 refuses oversize plans. Version 2 reports the omitted optional groups. Both reject oversize receipts.

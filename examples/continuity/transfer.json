@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "files": ["desks.mjs"],
+  "checks": {
+    "desk": "preserve",
+    "paused": "exception",
+    "credit": "change",
+    "payout": "joint"
+  },
+  "rollback": true,
+  "histories": [
+    {
+      "id": "settlement",
+      "prefix": ["open", "pause", "resume"],
+      "steps": ["stamp", "east", "settle", "west"],
+      "alternatives": {"stamp": ["pause"]}
+    }
+  ],
+  "explore": {
+    "seed": 731,
+    "actions": ["open", "pause", "resume", "stamp", "move", "west", "east", "settle"],
+    "transfers": [{"setup": ["open", "stamp"], "transfer": "move", "from": "west", "to": "east"}],
+    "maxPaths": 160,
+    "maxActions": 1200,
+    "retain": true
+  }
+}

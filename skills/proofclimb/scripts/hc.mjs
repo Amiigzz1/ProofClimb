@@ -26,6 +26,7 @@ const usage = [
   'Compare   compare METRICS.json (paired custom measurements only)',
   'Bridge    bridge ROOT [--path /api/orders/{id}] [--method GET] [--api-prefix /api] [--limit N]',
   'Replay    continuity plan POLICY | continuity lock POLICY BEFORE EXPECTED',
+  'Explore   Use a version 2 continuity policy for seeded paths, save points and transfer controls.',
   'Check     continuity challenge POLICY BEFORE EXPECTED PIN VARIANT | continuity check POLICY BEFORE EXPECTED PIN ROOT AUTHOR REVIEW',
   'Contrast  contrast generate DOMAIN.json | contrast check DOMAIN.json EXPECTED.json OBSERVED.json',
   'Check     preflight BEFORE.json (recorded test program outcomes before a repair)',
