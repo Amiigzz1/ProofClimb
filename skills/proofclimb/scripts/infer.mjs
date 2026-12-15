@@ -6,6 +6,7 @@ import { generate } from './continuity.mjs'
 import { branches } from './branches.mjs'
 import { schema } from './schema.mjs'
 import { discover } from './transitions.mjs'
+import { temporal, temporalLimits } from './temporal.mjs'
 import { proposals } from './probes.mjs'
 import { blend, journeys, limits, remembered } from './journeys.mjs'
 import { digest, need } from './progress.mjs'
@@ -51,7 +52,7 @@ function inspect(root,policy,parse) {
   return {revision:digest(files),files,entries,relations,warnings}
 }
 
-export function infer(root,input,{adapter,keep,search,examples=[]}={}) {
+export function infer(root,input,{adapter,keep,search,temporal:time,examples=[]}={}) {
   const policy = structuredClone(input)
   need(policy?.version===2 && policy.explore,'Use a version 2 continuity policy')
   if (policy.explore.inferred) need(keep && !policy.explore.inferred.keep?.prior,
@@ -69,6 +70,7 @@ export function infer(root,input,{adapter,keep,search,examples=[]}={}) {
     Object.assign(settings,keep)
   } else need(!settings.extend,'Retain the prior extension with increased limits')
   if (search!==undefined) limits(search,adapter)
+  if (time!==undefined) temporalLimits(time,adapter,settings.actions)
   const regressions = remembered(policy,examples,retained ? original : null)
   root = resolve(root)
   const source = inspect(root,policy,true)
@@ -79,6 +81,24 @@ export function infer(root,input,{adapter,keep,search,examples=[]}={}) {
     const mixed = blend(tests,route,regressions,pilot,policy.checks)
     tests = mixed.tests
     omitted += mixed.overflow
+  }
+  const timeline = time===undefined ? null : temporal(policy,pilot,adapter,time)
+  if (timeline) {
+    const merged = new Map()
+    function add(item) {
+      if (!item) return
+      const key = digest([item.prefix,item.steps])
+      if (!merged.has(key)) merged.set(key,item)
+    }
+    regressions.forEach(add)
+    timeline.tests.filter(t=>t.rule==='milestone').forEach(add)
+    const timed = timeline.tests.filter(t=>t.rule!=='milestone')
+    for (let i=0;i<Math.max(tests.length,timed.length);i++) {
+      add(timed[i])
+      add(tests[i])
+    }
+    tests = [...merged.values()].slice(0,192)
+    omitted += merged.size-tests.length
   }
   if (!tests.length && route?.goals.length) {
     const goals = new Set(route.goals)
@@ -92,6 +112,10 @@ export function infer(root,input,{adapter,keep,search,examples=[]}={}) {
   if (route) {
     const {tests:guided,goals,...summary} = route
     basis.search = {...summary,proposed:guided.length,goals:goals.length}
+  }
+  if (timeline) {
+    const {tests:timed,hits,...summary} = timeline
+    basis.temporal = {...summary,proposed:timed.length}
   }
   if (regressions.length) basis.regressionPins = examples.map(e=>e.pin)
   const scope = 'Hypotheses from selected source and optional synthetic transitions. Review guards, data links and outcomes independently.'
@@ -112,10 +136,26 @@ export function infer(root,input,{adapter,keep,search,examples=[]}={}) {
       if (at!==-1 && (!target || at+1<target.step)) target = {id:path.id,step:at+1}
     }
   }
+  // A longer sequence already retained can satisfy the same predicate as a short proposed probe.
+  const milestones = timeline?.targets.map(({id})=>({id,selected:null,step:null}))
+  if (milestones?.length) {
+    const hits = new Map(timeline.hits)
+    const index = new Map(milestones.map(m=>[m.id,m]))
+    for (const p of plan.paths) {
+      if (p.lane!=='fresh') continue
+      for (let i=1;i<=Math.min(p.steps.length,timeline.depth);i++) {
+        for (const id of hits.get(digest(p.steps.slice(0,i))) ?? []) {
+          const m = index.get(id)
+          if (m.step===null || m.step>i) Object.assign(m,{selected:p.id,step:i})
+        }
+      }
+    }
+  }
   const reason = missing.length ? 'A required prior failure is outside the budget'
+    : milestones?.some(t=>!t.selected) ? 'A temporal goal was not reached in the selected plan'
     : route?.targetRequested && !target ? 'No selected example reached the requested reference target' : null
-  return {...basis,decision:(selected || target) && !reason ? 'proposed' : 'review',...(reason ? {reason} : {}),...(target ? {target} : {}),scope,policy,plan:plan.plan_sha256,
-    selected,unselected:tests.length-selected,carriedPaths:plan.selection.carriedPaths ?? 0}
+  return {...basis,decision:(selected || target || milestones?.length) && !reason ? 'proposed' : 'review',...(reason ? {reason} : {}),...(target ? {target} : {}),scope,policy,plan:plan.plan_sha256,
+    ...(milestones ? {milestones} : {}),selected,unselected:tests.length-selected,carriedPaths:plan.selection.carriedPaths ?? 0}
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
