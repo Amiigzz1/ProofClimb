@@ -23,7 +23,7 @@ const usage = [
   'Specify   spec CONTRACT.json [ROOT RUN]',
   'Schedule  dispatch ROOT RUN [--parallel N] [--task ID] [--link ID OTHER]... [--ar]',
   'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
-  'Focus     focus ROOT | focus score REPORT.json ORACLE.json',
+  'Focus     focus ROOT [--ast | --parsers ABS_NODE_MODULES] | focus score REPORT.json ORACLE.json',
   'Business  operations ROOT | effects FIRST.json REPEAT.json RELATIONS.json | policies ROOT',
   'Judge     judge FILE.json (repeated observations and independent rules)',
   'Observe   observations FILE.json (hypotheses only)',

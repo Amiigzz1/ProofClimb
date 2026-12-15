@@ -1,6 +1,9 @@
 // Triage candidates in one pass, retaining access to the broad source reports.
 import { readFileSync,lstatSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { syntax } from './syntax.mjs'
 import { collect } from './policies.mjs'
 import { need,digest } from './atlas-scan.mjs'
 
@@ -41,8 +44,16 @@ function intent(c) {
     /عند|بعد|قبل|تلقائي/.test(q))return 'condition'
 }
 
-export function focus(dir){
-  const {impl,policy}=collect(dir)
+export function prepareFocus(dir,modules){
+  const parser=syntax(dir,modules)
+  return ()=>{parser.reset();return analyze(dir,parser)}
+}
+
+export function focus(dir, modules){
+  return analyze(dir,modules===undefined?null:syntax(dir,modules))
+}
+function analyze(dir,parser){
+  const {impl,policy}=collect(dir,parser)
   const rows=[],seen=new Set(),deferred={}
   function consider(task,record,reason){
     const {file,kind,id}=record
@@ -58,7 +69,7 @@ export function focus(dir){
   }
   for(const s of impl.sites)consider('operations',s,basis(s))
   for(const c of policy.candidates)consider('policies',c,intent(c))
-  return {revision:impl.revision,scanned:impl.scanned,skipped:impl.skipped,reached:policy.reached,
+  return {...(parser?{ast:structuredClone(parser.stats)}:{}),revision:impl.revision,scanned:impl.scanned,skipped:impl.skipped,reached:policy.reached,
     gaps:impl.gaps,skips:policy.skips,conflicts:policy.conflicts,decision:'review',rows,deferred,
     note:'A shortlist for review. Reopen operations and policies for context and omitted leads.'}
 }
@@ -105,10 +116,10 @@ function read(file){
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){
   try{
     const args=process.argv.slice(2)
-    need(args.length===1 || args.length===3 && args[0]==='score','Invalid arguments')
-    console.log(JSON.stringify(args.length===1?focus(args[0]):score(read(args[1]),read(args[2]))))
+    need(args.length===1 || args.length===2 && args[1]==='--ast' || args.length===3 && (args[0]==='score' || args[1]==='--parsers'),'Invalid arguments')
+    console.log(JSON.stringify(args.length===3 && args[0]==='score'?score(read(args[1]),read(args[2])):focus(args[0],args.length===2?join(homedir(),'.codex','proofclimb-tools','syntax-v1','node_modules'):args[2])))
   }catch{
-    console.log(JSON.stringify({decision:'review',error:'Check focus ROOT or focus score REPORT.json ORACLE.json, revision and exhaustive scope.'}))
+    console.log(JSON.stringify({decision:'review',error:'Check focus ROOT [--ast | --parsers ABS_NODE_MODULES] or focus score REPORT.json ORACLE.json, revision and exhaustive scope.'}))
     process.exitCode=2
   }
 }

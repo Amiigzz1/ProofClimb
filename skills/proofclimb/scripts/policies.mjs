@@ -108,7 +108,7 @@ function evidence(file,source,add,gap){
   }
 }
 
-export function collect(dir) {
+export function collect(dir, parser) {
   const candidates=[],reached=new Set(),skips=new Map()
   const impl=operations(dir,(file,source)=>{
     if(candidates.length>=4000){reached.add('candidates');return}
@@ -116,7 +116,7 @@ export function collect(dir) {
       if(candidates.length<4000)candidates.push(item)
       else reached.add('candidates')
     },reason=>skips.set(reason,(skips.get(reason)||0)+1))
-  })
+  },parser)
   const {revision,scanned,skipped}=impl
   const index=new Map()
   for(const s of impl.sites){

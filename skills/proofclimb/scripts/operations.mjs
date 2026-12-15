@@ -237,7 +237,7 @@ const checks={
   transfer:['compare old and new readers','check historical attribution','conserve counts and amounts'],
   restore:['check restored visibility','recheck dependent rows','prevent duplicate notifications']
 }
-export function operations(dir, visit) {
+export function operations(dir, visit, parser) {
   need(typeof dir==='string' && dir && lstatSync(dir).isDirectory(),'operations ROOT')
   const sites=[],gaps=[],caps=new Set(),stacks={},seen=new Map()
   const scan=scanAtlas(realpathSync.native(dir),limits,({file,hash},source)=>{
@@ -252,10 +252,17 @@ export function operations(dir, visit) {
       sites.push({...item,id:digest(key+'#'+index)})
       stacks[item.stack]=(stacks[item.stack]||0)+1
     }
-    extractOperations(file,source,emit,reason=>{
+    const gap=reason=>{
       if(gaps.length<128)gaps.push({file,reason})
       else caps.add('gaps')
-    })
+    }
+    if(!parser)return extractOperations(file,source,emit,gap)
+    const prior=parser.lookup(file,hash)
+    if(prior){for(const row of prior)emit(row);return}
+    const local=[]
+    let partial=false
+    extractOperations(file,source,item=>{if(local.length<4000)local.push(item);else{partial=true;caps.add('sites')}},reason=>{partial=true;gap(reason)})
+    for(const site of parser.analyze(file,source,local,gap,partial?null:hash))emit(site)
   })
   const routes=new Map()
   for(const site of sites.filter(s=>s.layer==='route')){

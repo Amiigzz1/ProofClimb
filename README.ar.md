@@ -151,6 +151,8 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 [استخراج مسارات العمل ومطابقة البيانات](skills/proofclimb/references/workflow-checks.md) بيضيف اختبارات للخطة وبيتابع تغيّر الحالة ويكشف التكرار واختلاف الترتيب. جرّب `node examples/continuity/workflow-check.mjs`.
 
+[تتبّع تعديلات Laravel وReact](skills/proofclimb/references/stack.md) بيضيف تحليل اختياري لتركيب الكود، وتجهيز مقترحات بيانات اختبار لـ MySQL وPostgreSQL، وتوليد خطوات Playwright من الواجهة، وقياس أثر تعديل مستخدمين في نفس الوقت على البيانات المحفوظة.
+
 [اختبارات المتصفح والمهام الخلفية](skills/proofclimb/references/journey.md) بتقيس دقة الترشيحات، وتقترح بيانات اختبار من بنية SQLite، وبتقارن اللي ظاهر بعد إعادة التحميل بالقيم المحفوظة وبنتيجة المهام الخلفية في بيئة محلية معزولة.
 
 [تتبّع عمليات الأعمال](skills/proofclimb/references/operations.md) بيحدّد مواضع التعديل والحذف والنقل والاسترجاع في Laravel وPHP وNode.js وReact. بيربطها بشواهد من التوثيق والاختبارات وسجل التغييرات، وبيقارن أثر العملية على الجداول والخدمات في تشغيلين مستقلين داخل بيئة اختبار.
