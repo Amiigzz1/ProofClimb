@@ -13,8 +13,9 @@ _INSPECT = """elements => {
     const type=tag==='input'?e.type.toLowerCase():tag;
     const button=tag==='button'||['submit','button'].includes(type)||attr('role')==='button';
     const style=getComputedStyle(e);
+    const disabled=e.matches(':disabled,[aria-disabled="true"]');
     const visible=e.getClientRects().length>0 && style.visibility!=='hidden' &&
-        style.display!=='none' && !e.matches(':disabled,[readonly],[aria-disabled="true"]');
+        style.display!=='none' && !e.matches('[readonly]') && (!disabled || button);
     const allowed=button||['text','number','search','date','textarea','select','checkbox','tel','email','url'].includes(type)||
         e.isContentEditable;
     if(!visible || !allowed || type==='password' || type==='hidden')return null;
@@ -24,7 +25,9 @@ _INSPECT = """elements => {
         attr('data-testid'),attr('data-test-id'),...labels,...labelledBy];
     if(button)keys.push(tag==='input'?attr('value'):e.innerText);
     const names=Array.from(new Set(keys.filter(x=>x && x.trim() && x.length<=160).map(x=>x.trim())));
-    return {i,tag,type:button?'button':type,button,names,required:!!e.required};
+    const override=button && ['formaction','formmethod','formtarget','form'].filter(k=>e.hasAttribute(k))
+      .map(k=>[k,attr(k)]);
+    return {i,tag,override,type:button?'button':type,button,names,disabled,required:!!e.required};
   }).filter(Boolean)
 }"""
 _DENY = re.compile(r"password|passwd|secret|credential|session|token|api.?key|private.?key|csrf|cookie", re.I)
@@ -47,12 +50,12 @@ def _local(scope):
     return f"{url.scheme}://{url.netloc}"
 
 
-def _records(scope, selector=None):
+def _records(scope, selector=None, *, include_disabled=False):
     loc = scope.locator(selector or _CONTROLS)
     if selector:
         _require(loc.count() == 1, "An explicit locator must identify one field")
     rows = loc.evaluate_all(_INSPECT)
-    return loc, [r for r in rows if not any(_DENY.search(v) for v in r["names"])]
+    return loc, [r for r in rows if (include_disabled or not r["disabled"]) and not any(_DENY.search(v) for v in r["names"])]
 
 
 def _resolve(scope, step, inventory=None):
@@ -63,7 +66,7 @@ def _resolve(scope, step, inventory=None):
     _require(len(matches) == 1, "Missing or ambiguous control. Narrow the locator or specify an override")
     row = matches[0]
     fingerprint = hashlib.sha256(json.dumps([row["tag"], row["type"], row["required"],
-                                           step["name"], selector, row["names"]], ensure_ascii=False).encode()).hexdigest()
+                                           step["name"], selector, row["names"], row["override"]], ensure_ascii=False).encode()).hexdigest()
     _require(step.get("fingerprint", fingerprint) == fingerprint, "Control changed since discovery")
     return loc.nth(row["i"]), row["type"], fingerprint
 

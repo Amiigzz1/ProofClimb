@@ -23,6 +23,7 @@ const usage = [
   'Specify   spec CONTRACT.json [ROOT RUN]',
   'Schedule  dispatch ROOT RUN [--parallel N] [--task ID] [--link ID OTHER]... [--ar]',
   'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
+  'Workflow  autoflow ROOT',
   'Focus     focus ROOT [--ast | --parsers ABS_NODE_MODULES] | focus score REPORT.json ORACLE.json',
   'Business  operations ROOT | effects FIRST.json REPEAT.json RELATIONS.json | policies ROOT',
   'Judge     judge FILE.json (repeated observations and independent rules)',
@@ -322,7 +323,7 @@ try {
   } else {
     const search = ['find', 'impact'].includes(command)
     const team = ['team','adapt'].includes(command)
-    need(search || team || ['dispatch','recall','compare','observations','focus','operations','effects','policies','judge','bridge','contrast','continuity','restore','infer','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
+    need(search || team || ['dispatch','recall','compare','observations','autoflow','focus','operations','effects','policies','judge','bridge','contrast','continuity','restore','infer','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
     const target = join(dir, (search ? 'research' : team ? 'team' : command) + '.mjs')
     const child = spawnSync(process.execPath, [target, ...(search || team ? [command] : []), ...args], { stdio: 'inherit', windowsHide:true })
     if (child.error) throw child.error
