@@ -18,7 +18,7 @@ export function validateRun(row, field) {
   need([row.revision,row.suite,row.environment].every(fingerprint),'Use lowercase SHA-256 for revision, suite and environment')
 }
 
-function parse(raw) {
+function parse(raw, maxDepth) {
   let input, data
   try {
     input = new TextDecoder('utf-8',{fatal:true}).decode(raw)
@@ -36,7 +36,7 @@ function parse(raw) {
       need(!stack.at(-1).has(key),'Duplicate JSON key')
       stack.at(-1).add(key)
     }
-    need(stack.length <= 4,'Too many nested objects in matrix')
+    need(stack.length <= maxDepth,'Too many nested objects in matrix')
   }
   return data
 }
@@ -142,12 +142,12 @@ function evaluate(data) {
   }
 }
 
-export function readObservations(file) {
+export function readObservations(file, maxDepth = 4) {
   const stat = lstatSync(file)
   need(stat.isFile() && stat.nlink === 1 && stat.size <= 1024 * 1024,'Use a regular unlinked file up to 1 MiB')
   const raw = readFileSync(file)
   need(raw.length === stat.size,'Input changed while reading')
-  return {data:parse(raw),source_sha256:digest(raw)}
+  return {data:parse(raw,maxDepth),source_sha256:digest(raw)}
 }
 
 export function witness(file,...extra) {

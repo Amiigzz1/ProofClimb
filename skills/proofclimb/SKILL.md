@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Use when tracing code, testing business rules or resuming approved changes. افهم المشروع واختبر التعديل. Skip routine copy edits.
+description: Use when tracing code across PHP, Laravel or JS, generating contrasting tests, testing business rules or resuming approved changes. افهم المشروع واختبر التعديل. Skip routine copy edits.
 license: MIT
 metadata:
   author: ProofClimb contributors
@@ -20,6 +20,12 @@ Explain behavior or deliver a change with reproducible evidence. Match the user'
 - **Plan, ongoing work or multiple tasks** — read [durable missions](references/mission.md) and the [extended workflow](references/playbook.md). Run `mission resume ROOT` first when resuming. Verify checkout, scope, evidence and approval. Show dependencies, checks and recovery. If approval was requested, wait for it. Once authorized, perform the ready task, save evidence and continue eligible work in the active session. Use [recovery](references/recovery.md) for drift or interrupted work. A report only reads state.
 - **New project** — agree on a thin end-to-end outcome, inputs, exclusions, checks and recovery. Start from acceptance tests. In an empty checkout use `newProject: true` with exact planned additions. No invented baseline.
 - **Evaluation** — use the [comparison protocol](references/compare.md) and [extended workflow](references/playbook.md). Freeze unseen checks and budgets, test the runner on a working reference, include a no-guidance control, disclose what actually ran and report ties per case. Keep estimated cost separate from billing.
+
+## Before an edit spans layers or interacting conditions
+
+- For Laravel, PHP and JS/TS use [bridge](references/bridge.md) to locate callers, HTTP verbs, paths and fields. Trace an actual request through the route, controller, service, persistence and response to the consumer. Verify uncertain paths manually. A matching path alone cannot prove a contract.
+- For multiple inputs use [contrast](references/contrast.md). List independently variable inputs and admissible values. Pick examples that separate competing rules, then keep one input fixed while varying another. Include the reverse direction and swap values that were equal in the example. Try a boundary in both modes, including an unaffected control. Before fixing one branch check the same rule in its sibling branches. If no tool is available, make a small table by hand.
+- Obtain expected results from an independent contract. Run the cases against the original before coding, then on the exact candidate. Track untested interactions separately. An example without an expected result remains open.
 
 ## Run a focused experiment
 
@@ -48,6 +54,7 @@ Use each command after `node scripts/hc.mjs`. See the [extended workflow](refere
 
 | Goal | Command and guide |
 | --- | --- |
+| Trace a web contract or generate cases | [bridge ROOT](references/bridge.md), [contrast generate DOMAIN.json](references/contrast.md) |
 | Inspect callers or shared fields | [atlas](references/atlas.md), [lens](references/lens.md), [links](references/links.md) |
 | Define a contract and test it | [spec CONTRACT.json](references/spec.md), [preflight BEFORE.json](references/preflight.md), [witness MATRIX.json](references/witness.md) |
 | Follow dependencies and review prior decisions | [dispatch ROOT RUN](references/dispatch.md), [recall ROOT STORE CONTEXT QUERY](references/recall.md) |

@@ -24,6 +24,8 @@ const usage = [
   'Schedule  dispatch ROOT RUN [--parallel N] [--task ID] [--link ID OTHER]... [--ar]',
   'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
   'Compare   compare METRICS.json (paired custom measurements only)',
+  'Bridge    bridge ROOT [--path /api/orders/{id}] [--method GET] [--api-prefix /api] [--limit N]',
+  'Contrast  contrast generate DOMAIN.json | contrast check DOMAIN.json EXPECTED.json OBSERVED.json',
   'Check     preflight BEFORE.json (recorded test program outcomes before a repair)',
   'Verify    witness MATRIX.json (named assertions on baseline, clean, isolated faults and candidate)',
   'Database  schema ROOT FILE... (review SQL declarations and Laravel migrations in order)',
@@ -311,7 +313,7 @@ try {
   } else {
     const search = ['find', 'impact'].includes(command)
     const team = ['team','adapt'].includes(command)
-    need(search || team || ['dispatch','recall','compare','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
+    need(search || team || ['dispatch','recall','compare','bridge','contrast','preflight','witness','schema','review','fleet','atlas','behavior','journal','map','tools','trace','plan','panel','run','coverage','links','graph','runtime','memory','lab','assess','dashboard','rules','benchmark'].includes(command), usage)
     const target = join(dir, (search ? 'research' : team ? 'team' : command) + '.mjs')
     const child = spawnSync(process.execPath, [target, ...(search || team ? [command] : []), ...args], { stdio: 'inherit', windowsHide:true })
     if (child.error) throw child.error
