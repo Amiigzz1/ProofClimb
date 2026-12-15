@@ -130,6 +130,7 @@ node skills/proofclimb/scripts/hc.mjs outline . examples/permissions/site.mjs
 | [Process, origins and paired tests](skills/proofclimb/references/relations.md) | Trace field versions and event order. Compare two executions against an independent rule with `node examples/continuity/relations.mjs`. |
 | [Model checks and test selection](skills/proofclimb/references/guided.md) | Replay a short invariant failure, prioritize coverage per cost and reuse a pinned comparison with `node examples/continuity/guided.mjs`. |
 | [Process logs and stateful checks](skills/proofclimb/references/workflow-checks.md) | Extend a retained test plan, replay property violations and reconcile duplicate rows with `node examples/continuity/workflow-check.mjs`. |
+| [Form to database](skills/proofclimb/references/create-flow.md) | Extract create checks from an isolated Django application. Assess repeated differences against independent requirements in any stack. |
 | [No reference model](skills/proofclimb/references/adaptive.md) | Test related operations, challenge observed rules and stop or expand within budget. Try `node examples/continuity/adaptive.mjs`. |
 | [Historical order and priorities](skills/proofclimb/references/chronology.md) | Check saved state against later decisions, infer ordering and follow distant effects with `node examples/continuity/chronology.mjs`. |
 | [Temporal checks](skills/proofclimb/references/temporal.md) | Mine recurring steps, search a trusted reference and check deadlines per entity. Try `node examples/continuity/temporal.mjs`. |
