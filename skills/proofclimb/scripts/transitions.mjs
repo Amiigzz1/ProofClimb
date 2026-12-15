@@ -4,14 +4,14 @@ import { need, digest } from './progress.mjs'
 import { label, shape } from './witness.mjs'
 
 const record = x => x !== null && typeof x === 'object' && !Array.isArray(x)
-const ordered = value => Array.isArray(value) ? value.map(ordered) : record(value)
+export const ordered = value => Array.isArray(value) ? value.map(ordered) : record(value)
   ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,ordered(value[k])])) : value
 const unique = values => [...new Set(values)]
 const safe = k => /^[a-z_][a-z0-9_]{0,63}$/i.test(k) && !/secret|password|credential|token|api_?key/i.test(k)
 const size = x => Array.isArray(x) ? x.length : record(x)
   ? Object.values(x).reduce((n,v)=>n+(Array.isArray(v) ? v.length : 0),0) : 0
 
-function checked(value) {
+export function checked(value) {
   const text = JSON.stringify(value,(_key,x)=>{
     if (typeof x==='number' && Number.isInteger(x)) need(Number.isSafeInteger(x),'Use strings for large integers')
     return x
@@ -39,7 +39,7 @@ function delta(app, state, next) {
   return {writes,grows,shrinks,numbers}
 }
 
-function transition(app,state,action,fields) {
+export function transition(app,state,action,fields) {
   const view = (state,effect)=>{
     const value = checked(app.observe(structuredClone(state),structuredClone(effect)))
     shape(value,fields,'pilot observation')

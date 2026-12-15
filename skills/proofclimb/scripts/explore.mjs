@@ -64,7 +64,12 @@ export function explore(policy, variations) {
       need(label(probe.rule) && list(probe.prefix) && list(probe.steps),'Invalid inferred rule or action sequence')
     }
     if (keep !== null) {
-      shape(keep,['plan','maxPaths','maxActions'],'retained plan')
+      const carry = keep?.prior!==undefined
+      shape(keep,['plan','maxPaths','maxActions',...(carry ? ['prior'] : [])],'retained plan')
+      if (carry) {
+        need(keep.prior && !Object.hasOwn(keep.prior.keep ?? {},'prior'),'Retain at most one prior inference')
+        original.inferred = keep.prior
+      }
       need(keep.maxPaths<=maxPaths && keep.maxActions<=maxActions,'Preserve the previous budgets')
       baseline = explore({...policy,explore:{...original,maxPaths:keep.maxPaths,maxActions:keep.maxActions}},variations)
       need(pin(keep.plan) && baseline.plan_sha256===keep.plan,'The retained plan changed')
@@ -182,7 +187,8 @@ export function explore(policy, variations) {
       if (!actual.has(key)) {
         const row = available.get(key)
         const cost = readers.length*(prefix.length+steps.length)
-        if (paths.length+(reserve+1)*readers.length>maxPaths || spent+cost+remaining>maxActions) continue
+        if (rule!=='regression' &&
+          (paths.length+(reserve+1)*readers.length>maxPaths || spent+cost+remaining>maxActions)) continue
         if (!row) {
           candidate('infer-'+i,'infer-'+rule,prefix,steps)
           available.set(key,pool.at(-1))

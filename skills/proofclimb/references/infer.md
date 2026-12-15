@@ -43,6 +43,10 @@ Adjust imports relative to your driver. The first run produces `pilot.rulePin`. 
 - Compare `facts`, `cycles`, `clocks`, `toggles`, `readers` and `checkpoints` with the source. A counter might be quantity, a toggle might be a mode, and two same-sized lists could have different owners. A repeated write alone does not prove that a transaction completed. Validate the inferred action labels and both readers on the real contract.
 - Test staggered issues, returns after time passes, corrections across a save, two reversals and separate holders contributing to a combined outcome when relevant. Review field provenance and expected results on fresh, direct import, replay and rollback paths. Confirm the original history witnesses each change and joint field. Use [continuity lock, challenge and check](continuity.md#capture-and-verify) with independent expected results before accepting a change.
 
+## Long workflows and previous failures
+
+For sequences that need several active steps, use [guided search](journeys.md). Add a reviewed reference and optionally a target. Carry verified examples with `--examples`. Use `--keep` to preserve a pinned plan including one previous inference. A new search can take additional reference calls. Compare the cost and the new cases with a larger ordinary plan.
+
 ## Scope and limits
 
 Static extraction is lexical. Complex aliases, indirect calls, dynamic selectors, nonliteral dictionaries, mutated bindings, template expressions and framework dispatch can be missed or misattributed. A PHP file with a literal Schema call also enters the migration parser. Use regular unlinked UTF-8 source files up to 1 MiB each and 8 MiB together. The report caps branches at 512 and schema relations at 128. Keep fingerprints, paths, identifiers and all observed evidence private.

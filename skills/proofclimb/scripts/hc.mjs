@@ -25,7 +25,7 @@ const usage = [
   'Recall    recall ROOT STORE CONTEXT QUERY [--file PATH] [--bytes N] [--limit N]',
   'Compare   compare METRICS.json (paired custom measurements only)',
   'Bridge    bridge ROOT [--path /api/orders/{id}] [--method GET] [--api-prefix /api] [--limit N]',
-  'Infer     infer ROOT POLICY [--keep PATHS ACTIONS] [--policy]',
+  'Infer     infer ROOT POLICY [--keep PATHS ACTIONS] [--examples FILE] [--policy]',
   'Restore   restore pin ARCHIVE | restore check ARCHIVE PIN RUN [REVIEW]',
   'Replay    continuity plan POLICY | continuity lock POLICY BEFORE EXPECTED',
   'Explore   Use a version 2 continuity policy for seeded paths, save points and transfer controls.',
