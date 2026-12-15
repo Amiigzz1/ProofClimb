@@ -18,13 +18,20 @@ export function validateRun(row, field) {
   need([row.revision,row.suite,row.environment].every(fingerprint),'Use lowercase SHA-256 for revision, suite and environment')
 }
 
-function parse(raw, maxDepth) {
+function parse(raw, maxDepth, canonicalNumbers) {
   let input, data
   try {
     input = new TextDecoder('utf-8',{fatal:true}).decode(raw)
     data = JSON.parse(input)
   } catch {
     throw new Error('Expected UTF-8 JSON for recorded observations')
+  }
+  if (canonicalNumbers) {
+    // Compare lexical tokens before treating rounded or underflowed numbers as evidence.
+    for (const [token] of input.matchAll(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu)) {
+      if (!token.startsWith('"')) need(JSON.stringify(Number(token))===token,
+        'Use canonical JSON number tokens. Store exact decimals as strings')
+    }
   }
   // JSON.parse silently keeps the last occurrence, including escaped aliases of a key.
   const stack = []
@@ -142,12 +149,12 @@ function evaluate(data) {
   }
 }
 
-export function readObservations(file, maxDepth = 4) {
+export function readObservations(file, maxDepth = 4, canonicalNumbers = false) {
   const stat = lstatSync(file)
   need(stat.isFile() && stat.nlink === 1 && stat.size <= 1024 * 1024,'Use a regular unlinked file up to 1 MiB')
   const raw = readFileSync(file)
   need(raw.length === stat.size,'Input changed while reading')
-  return {data:parse(raw,maxDepth),source_sha256:digest(raw)}
+  return {data:parse(raw,maxDepth,canonicalNumbers),source_sha256:digest(raw)}
 }
 
 export function witness(file,...extra) {

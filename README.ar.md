@@ -145,6 +145,8 @@ node skills/proofclimb/scripts/hc.mjs report ROOT RUN --html-ar
 
 جرّب `node examples/continuity/demo.mjs` من مجلد المستودع. المثال بيوضح إزاي الرصيد يبان سليم لحد ما يبدأ شهر جديد. [أداة continuity](skills/proofclimb/references/continuity.md) بتولّد مسارات بتغيّر ترتيب الخطوات وتكرارها، وبتفحص البداية الجديدة وفتح لقطة قديمة وإعادة بناء السجل والرجوع للإصدار السابق. بتثبّت النتائج المتوقعة قبل التعديل وبتقارن تنفيذين على نفس الملفات بعد الدمج. المثال بيحاكي دورين داخل عملية واحدة. المراجعة المستقلة الفعلية محتاجة مراجع تاني.
 
+لو العطل أثّر على بيانات اتحفظت قبل الإصلاح، جرّب `node examples/restore/demo.mjs`. [فحص الاستعادة](skills/proofclimb/references/restore.md) بيقارن الحالة المحفوظة بسجل متحقق منه، وبيجرّب تكرار الترحيل وإعادة الفتح والرجوع للأصل على نسخ منفصلة. تقدر كمان [توسّع خطة الاختبارات](skills/proofclimb/references/continuity.md#exercise-a-complete-business-cycle) بحالات التكرار والتوقيت والتراجع من غير حذف المسارات السابقة.
+
 جرّب كمان `node examples/continuity/demo.mjs --transfer` لمتابعة نقل تذكرة بين مكتبين. المثال بيغيّر لحظة الحفظ وبيختبر رصيد كل مكتب، وبيختصر الخطأ لثلاث خطوات تقدر تعيدها. [حدّد ميزانية الاختبار وبذرة التوليد](skills/proofclimb/references/continuity.md#explore-within-a-budget) واحتفظ بالاختبارات القديمة عند اعتماد التعديل.
 
 ## إزاي بتاخد القرار؟

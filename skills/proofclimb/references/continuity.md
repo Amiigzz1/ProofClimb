@@ -60,6 +60,42 @@ Start with the reviewed histories. Change `version` to 2 and add this top-level 
 3. **Choose a budget.** Use `retain: true` for acceptance. All previous version 1 scenarios for those histories run first. In diagnostic runs only, `false` keeps original sequences and mandatory transfer controls while ranking the rest. Replace no existing release checks with a diagnostic subset. The planner refuses a budget below mandatory work. It keeps complete reader groups, consuming 3 paths each or 4 with rollback. `maxPaths` is 1–512, `maxActions` is 1–32768. A logical action includes writing a prefix once per path even when the helper caches it. The 4096-observation cap and file limits still apply. Inspect `selection` for required groups, selected and offered counts by method, omitted groups and spent actions. Split a plan if an important case is missing. Increase coverage with a separately pinned seed while keeping the failed seed.
 4. **Check the evidence.** Compare opening rows as well as follow-ups. For version 2, use the group's `fixture` as the key in `fixtures`. Generate the old snapshot and replay log from the actual path prefix. Identical prefixes must carry the same digest. Fresh `steps` already include the prefix. A `transfer` index refers to the entry in the policy. `lock.readers` compares each of the last two reads with its no-transfer control. `shared` flags changes identical across both readers. `unobserved` means no reader-specific difference was demonstrated for that side. This is normal for some intentionally unchanged fields. Check separately that the read tokens worked and the transfer was accepted. Compare an intentionally wrong alternative. `challenge.transfers` reports mismatches on those paths without exposing raw values. A global change or a passing receipt alone cannot establish correct attribution.
 
+### Exercise a complete business cycle
+
+When an effect can accumulate, move with a record or be reversed later, add `motifs` inside a version 2 `explore` object. Use a normal business contract and its action vocabulary. Keep any known failing example as a separate regression. Each workflow has a distinct lowercase ID and the following required arrays. Use an empty array where a phase does not apply.
+
+```json
+{
+  "motifs": [{
+    "id": "settlement",
+    "setup": ["open"],
+    "cycle": ["stamp", "stamp"],
+    "reset": ["resume"],
+    "handoff": ["move"],
+    "undo": [],
+    "readers": ["west", "east"],
+    "delays": ["pause", "resume"],
+    "finish": ["settle"]
+  }]
+}
+```
+
+Supply 1–8 workflows. Each sequence contains up to eight known actions. Give a nonempty cycle and, for `delays`, up to three distinct individual alternatives such as one day, the due interval and the next day. The planner tries a second cycle with and without reset, partial completion, split ownership, corrections before and after handoff, a later settlement and repeated waits. Keep each side of a generated save point within 32 actions. Verify a partial payment or reversal was accepted and had the intended meaning. A token alone cannot establish that.
+
+In diagnostic mode, added probes compete with other optional tests. Inspect `selection.workflows[].probes`. Each probe maps to an executed fixture or null for an omission. Multiple requests can share the same sequence and save point. Always keep the previous results and examine losses as well as gains.
+
+For a release, preserve the previous version 2 plan. Start with its exact policy **before** workflows were added, keep all settings including seed, histories and retention flag, add the motifs and copy the original budgets into `explore.extend`. Raise the outer budgets as needed within existing limits. For a prior plan with 160 paths and 1200 actions this fragment goes inside `explore`.
+
+```json
+{
+  "extend": {"maxPaths": 160, "maxActions": 1200},
+  "maxPaths": 512,
+  "maxActions": 32768
+}
+```
+
+This recreates the original groups in order and then requires every distinct workflow probe. Compare the first `selection.carriedPaths` entries against the pinned original plan. A changed seed or history means a different baseline. The command refuses insufficient capacity. When needed, split the workflows across separate policies and run the original frozen plan alongside them. Recollect evidence and pin each plan independently. To check a save written by a faulty release or test the repair of an existing record, use [historical recovery](restore.md).
+
 ### Reproduce an exposed alternative
 
 Run this for each isolated faulty build when trusted synchronous adapters are available. The JSON CLI only compares supplied evidence. The optional JavaScript helper executes local code, so review adapters first, use synthetic stores and disable real effects. Use the same implementations as the receipts. The module path below is relative to the skill root. Adjust the import to your driver location.

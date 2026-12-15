@@ -1,4 +1,5 @@
 // Build complete reader groups. Only policy data, never test outcomes, informs selection.
+import { workflows } from './workflows.mjs'
 import { digest, need } from './progress.mjs'
 import { label, shape } from './witness.mjs'
 
@@ -8,7 +9,10 @@ const lanes = ['fresh','resume','rebuild','rollback']
 
 function validate(policy) {
   const option = policy.explore
-  shape(option,['seed','actions','transfers','maxPaths','maxActions','retain'],'exploration settings')
+  const fields = ['seed','actions','transfers','maxPaths','maxActions','retain']
+  if (option?.motifs !== undefined) fields.push('motifs')
+  if (option?.extend !== undefined) fields.push('extend')
+  shape(option,fields,'exploration settings')
   const {seed,actions,transfers,maxPaths,maxActions,retain} = option
   need(between(seed,0,0xffffffff) && typeof retain === 'boolean','Expected a uint32 seed and a retention flag')
   need(between(maxPaths,1,512) && between(maxActions,1,32768),'Invalid path or action budget')
@@ -45,6 +49,14 @@ function stream(seed,id) {
 export function explore(policy, variations) {
   const transfers = validate(policy)
   const {actions,seed,retain,maxActions,maxPaths} = policy.explore
+  let baseline
+  if (policy.explore.extend !== undefined) {
+    const {extend,motifs,...prior} = policy.explore
+    shape(extend,['maxPaths','maxActions'],'previous exploration limits')
+    need(motifs && extend.maxPaths<=maxPaths && extend.maxActions<=maxActions,
+      'Supply workflows and keep or increase both limits for an extension')
+    baseline = explore({...policy,explore:{...prior,...extend}},variations)
+  }
   const readers = lanes.slice(0,policy.rollback ? 4 : 3)
   const paths = [], pool = [], seen = new Set(), covered = new Set()
   const selected = {}, offered = {}
@@ -83,27 +95,40 @@ export function explore(policy, variations) {
     selected[mutation] = (selected[mutation] ?? 0)+1
   }
 
-  const series = policy.histories.map(h => ({h,rows:variations(h)}))
-  for (const {h,rows} of series) {
-    for (const row of retain ? rows : rows.slice(0,1)) candidate(h.id,row.mutation,h.prefix,row.steps,true)
-  }
-  // A reversed read can be a mandatory direction of a later transfer.
-  for (const {start,transfer,from,to} of transfers) {
-    seen.add(groupKey(start,[from,to]))
-    seen.add(groupKey(start,[transfer,from,to]))
-    seen.add(groupKey([...start,transfer],[from,to]))
-  }
-  transfers.forEach(({start,transfer,from,to},i) => {
-    const name = 'transfer-'+i
-    // A contrast without a handoff, then save on each side of the handoff.
-    candidate(name,'control',start,[from,to],true,i)
-    candidate(name,'before-transfer',start,[transfer,from,to],true,i)
-    candidate(name,'after-transfer',[...start,transfer],[from,to],true,i)
-    candidate(name,'reverse-read',[...start,transfer],[to,from],false,i)
-    candidate(name,'retry-transfer',[...start,transfer],[transfer,to,from],false,i)
-    candidate(name,'late-transfer',[...start,from],[transfer,to,from],false,i)
-  })
+  const series = baseline ? [] : policy.histories.map(h => ({h,rows:variations(h)}))
+  if (baseline) {
+    // Restore the exact previous reader groups in order, including optional probes.
+    for (const row of baseline.paths) {
+      if (row.lane==='resume') candidate(row.history,row.mutation,row.prefix,row.steps,true,row.transfer)
+    }
+  } else {
+    for (const {h,rows} of series) {
+      for (const row of retain ? rows : rows.slice(0,1)) candidate(h.id,row.mutation,h.prefix,row.steps,true)
+    }
+    // A reversed read can be a mandatory direction of a later transfer.
+    for (const {start,transfer,from,to} of transfers) {
+      seen.add(groupKey(start,[from,to]))
+      seen.add(groupKey(start,[transfer,from,to]))
+      seen.add(groupKey([...start,transfer],[from,to]))
+    }
+    transfers.forEach(({start,transfer,from,to},i) => {
+      const name = 'transfer-'+i
+      // A contrast without a handoff, then save on each side of the handoff.
+      candidate(name,'control',start,[from,to],true,i)
+      candidate(name,'before-transfer',start,[transfer,from,to],true,i)
+      candidate(name,'after-transfer',[...start,transfer],[from,to],true,i)
+      candidate(name,'reverse-read',[...start,transfer],[to,from],false,i)
+      candidate(name,'retry-transfer',[...start,transfer],[transfer,to,from],false,i)
+      candidate(name,'late-transfer',[...start,from],[transfer,to,from],false,i)
+    })
 
+  }
+  const requests = new Map()
+  workflows(policy.explore,(history,method,prefix,tail)=>{
+    if (!requests.has(history)) requests.set(history,[])
+    requests.get(history).push({method,key:groupKey(prefix,tail)})
+    if (!seen.has(groupKey(prefix,tail))) candidate(history,method,prefix,tail,Boolean(baseline))
+  })
   for (const {h,rows} of series) {
     const pick = stream(seed,h.id)
     const random = () => actions[pick(actions.length)]
@@ -141,7 +166,14 @@ export function explore(policy, variations) {
     choose(pool[index])
     pool.splice(index,1)
   }
+  const coverage = []
+  if (requests.size) {
+    const actual = new Map(paths.filter(p=>p.lane==='resume').map(p=>[groupKey(p.prefix,p.steps),p.fixture]))
+    for (const [history,probes] of requests) {
+      coverage.push({history,probes:probes.map(({method,key})=>({method,fixture:actual.get(key) ?? null}))})
+    }
+  }
   return {paths,observations,plan_sha256:digest({format:2,policy,paths}),
-    selection:{seed,requiredGroups,offered,selected,omittedGroups:pool.length,
-      actions:spent,maxActions,maxPaths,features:covered.size}}
+    selection:{seed,requiredGroups,...(baseline ? {carriedPaths:baseline.paths.length} : {}),offered,selected,omittedGroups:pool.length,
+      actions:spent,maxActions,maxPaths,features:covered.size,...(coverage.length ? {workflows:coverage} : {})}}
 }
