@@ -5,9 +5,14 @@ import { need, digest } from './progress.mjs'
 import { canonical, reconcile } from './reconciliation.mjs'
 
 const copy=structuredClone
-function answers(app,legacy,path,fields,allow,property,visit) {
+// Cache only exact observation prefixes on deterministic models. A new trie
+// is used per subject and per run. Steps and uncached witnesses still execute.
+function answers(app,legacy,path,fields,allow,property,visit,cache) {
   const {lane,prefix,steps}=path
   const reader=lane==='rollback'?legacy:app
+  const root=cache && JSON.stringify([lane,lane==='fresh'?[]:prefix])
+  let node=cache?.roots.get(root)
+  if(cache && !node){node={};cache.roots.set(root,node)}
   let state
   if(lane==='fresh') state=reader.initial()
   else {
@@ -29,11 +34,24 @@ function answers(app,legacy,path,fields,allow,property,visit) {
       need(next && Object.hasOwn(next,'effect') && Object.hasOwn(next,'state'),'Invalid transition')
       state=next.state
       effect=next.effect
+      if(node) {
+        node.children??=new Map()
+        if(!node.children.has(action))node.children.set(action,{})
+        node=node.children.get(action)
+      }
+    }
+    if(node?.row) {
+      if(visit(node.row,i,true)===false)return 'different'
+      continue
     }
     const row=reader.observe(copy(state),copy(effect))
     need(row && Object.keys(row).length===fields.length && fields.every(k=>Object.hasOwn(row,k)),
       'Missing or unexpected checkpoint fields')
     const observed=canonical(row)
+    if(node && cache.remaining>0) {
+      cache.remaining-=Buffer.byteLength(JSON.stringify(observed))
+      if(cache.remaining>=0)node.row=observed
+    }
     let holds=true
     if(property) {
       holds=property({state:copy(state),action,effect:copy(effect),row:copy(observed),lane})
@@ -55,9 +73,12 @@ export function checkWorkflows(input,pin,models,options={}) {
   const {pin:actualPin,...plan}=input
   need(pin===actualPin && pin===digest(plan),'Supply the original workflow pin')
   const {legacy,reference,variants}=models
-  const {allow,property,stopEarly=true}=options
-  need(Object.keys(options).every(k=>['allow','property','stopEarly'].includes(k)) &&
+  const {allow,property,stopEarly=true,memo=false}=options
+  need(Object.keys(options).every(k=>['allow','property','stopEarly','memo'].includes(k)) &&
     [allow,property].every(f=>f===undefined || typeof f==='function') && typeof stopEarly==='boolean','Check workflow options')
+  need(typeof memo==='boolean' && !(memo && (allow || property)),'Memoization requires deterministic unguarded replay')
+  const freshCache=()=>memo?{roots:new Map(),remaining:4194304}:null
+  const oldCache=freshCache(),refCache=freshCache()
   const {checks,paths}=plan
   const fields=Object.keys(checks)
   const ids=Object.keys(variants)
@@ -76,7 +97,7 @@ export function checkWorkflows(input,pin,models,options={}) {
       bytes+=Buffer.byteLength(JSON.stringify(row))
       need(bytes<=16777216,'Split large observations')
       rows.push(row)
-    })
+    },refCache)
     if(status==='skipped') {
       skipped.push(path.id)
       continue
@@ -87,7 +108,7 @@ export function checkWorkflows(input,pin,models,options={}) {
         if(path.mutation==='original' && path.lane!=='rollback')witnessed.add(k)
       }
       before.push(row)
-    })
+    },oldCache)
     evidence.push(digest([before,rows]))
     accepted.push({path,rows})
     checkpoints+=rows.length
@@ -96,6 +117,7 @@ export function checkWorkflows(input,pin,models,options={}) {
   const pending=!checkpoints || missing.length>0 || skipped.length>0
   const results=[]
   for(const id of ids) {
+    const cache=freshCache()
     let witness=null, checked=0
     for(const {path,rows} of accepted) {
       const app=variants[id]
@@ -116,7 +138,7 @@ export function checkWorkflows(input,pin,models,options={}) {
           }
           if(stopEarly)return false
         }
-      })
+      },cache)
       if(stopEarly && witness)break
     }
     results.push({id,decision:witness?'exposed':pending?'review':'survived',witness,checked})
