@@ -6,6 +6,7 @@ import { generate } from './continuity.mjs'
 import { branches } from './branches.mjs'
 import { schema } from './schema.mjs'
 import { discover } from './transitions.mjs'
+import { relationTests } from './relations.mjs'
 import { prepareScenarios, scenarios } from './scenarios.mjs'
 import { temporal, temporalLimits } from './temporal.mjs'
 import { proposals } from './probes.mjs'
@@ -53,7 +54,7 @@ function inspect(root,policy,parse) {
   return {revision:digest(files),files,entries,relations,warnings}
 }
 
-export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:config,examples=[]}={}) {
+export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:config,relations,examples=[]}={}) {
   const policy = structuredClone(input)
   need(policy?.version===2 && policy.explore,'Use a version 2 continuity policy')
   if (policy.explore.inferred) need(keep && !policy.explore.inferred.keep?.prior,
@@ -107,6 +108,11 @@ export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:co
     interleave(tests.filter(t=>['regression','target','milestone'].includes(t.rule)),trial.tests)
     omitted += trial.omitted
   }
+  const related = relations===undefined ? null : relationTests(original,policy,pilot,relations)
+  if (related) {
+    interleave(tests.filter(t=>['regression','target','milestone','ordered'].includes(t.rule)),related.tests)
+    omitted += related.omitted
+  }
   if (!tests.length && route?.goals.length) {
     const goals = new Set(route.goals)
     const control = original.paths.find(p=>p.lane==='resume' && p.prefix.length<=32 && p.steps.length<=32 &&
@@ -128,6 +134,10 @@ export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:co
     const {tests:extra,...diagnostics} = trial
     basis.scenarios = {...diagnostics,proposed:extra.length}
     if (scenarioOptions.program) basis.scenarios.schedulePin = digest(scenarioOptions.program)
+  }
+  if (related) {
+    const {tests:extra,...evidence} = related
+    basis.relations = {...evidence,proposed:extra.length}
   }
   if (regressions.length) basis.regressionPins = examples.map(e=>e.pin)
   const scope = 'Hypotheses from selected source and optional synthetic transitions. Review guards, data links and outcomes independently.'
@@ -168,6 +178,16 @@ export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:co
     const found = plan.paths.find(p=>p.lane==='fresh' && steps.every((t,i)=>p.steps[i]===t))
     return {steps,actors,switches,selected:found?.id ?? null}
   })
+  if (related) {
+    const fresh = plan.paths.filter(p=>p.lane==='fresh')
+    const indexed = new Map(fresh.map(p=>[digest([p.prefix,p.steps]),p.fixture]))
+    const find = seq=>fresh.find(p=>seq.every((t,i)=>p.steps[i]===t))?.id ?? null
+    basis.relationCoverage = related.cases.map(({id,source,followup},i)=>{
+      const {prefix} = related.tests[i]
+      const fixture = indexed.get(digest([prefix,followup])) ?? null
+      return {id,source:find(source),followup:find(followup),fixture}
+    })
+  }
   const scheduled = orders?.some(c=>c.selected)
   const reason = missing.length ? 'A required prior failure is outside the budget'
     : orders && !scheduled ? 'No requested actor order fits the selected plan'
