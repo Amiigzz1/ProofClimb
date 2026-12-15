@@ -3,6 +3,7 @@ import ast
 import re
 
 from fixture_plan import _safe
+from rule_assertions import api_readbacks, pest_signals
 from rule_php import _literal, _split, _tree
 
 
@@ -123,6 +124,7 @@ def _unit_examples(body, endpoints, fixtures, params=None):
     """Follow a response within one straight-line section of a unittest method."""
     bound, instances, requests, replies, seeds = {}, {}, {}, {}, {}
     instances.update(fixtures)
+    creation = False
     dirty = set()
     params = dict(params or {})
     endpoints = endpoints.copy()
@@ -162,6 +164,8 @@ def _unit_examples(body, endpoints, fixtures, params=None):
             continue
         name = _identifier(call.func)
         path = name.split(".")
+        if path[-1] in ("post", "patch", "put", "delete"):
+            creation = path[-1] == "post"
         if path[-1] in ("delete", "update", "save"):
             seeds.clear()
         if name == "setattr" and call.args:
@@ -205,7 +209,8 @@ def _unit_examples(body, endpoints, fixtures, params=None):
                 if name == "self.assertIsNone" or isinstance(right, ast.Constant) and right.value is None:
                     yield field, node.lineno, "nullable", True, "both", instances[who], "null-readback"
                 elif _choice_example(right) is not None:
-                    yield field, node.lineno, "choices", None, "both", instances[who], "member-example", _choice_example(right)
+                    action = "create" if creation else "both"
+                    yield field, node.lineno, "choices", None, action, instances[who], "member-example", _choice_example(right)
             if who not in requests or field != "status_code" or right is None:
                 continue
             code = right.value if isinstance(right, ast.Constant) else _identifier(right).split(".")[-1]
@@ -246,7 +251,7 @@ def _clean_examples(body):
 
 def python_signals(source):
     unittest = "self.assertEqual" in source or "self.assertIsNone" in source or ".full_clean(" in source
-    if not unittest and not re.search(r"\bpytest\.raises\b|\bassert\s+[\w.]+\s+(?:==|is)\s|expected_failure\s*=", source):
+    if not unittest and ".data[" not in source and not re.search(r"\bpytest\.raises\b|\bassert\s+[\w.]+\s+(?:==|is)\s|expected_failure\s*=", source):
         return
     tree = ast.parse(source)
     if unittest:
@@ -279,6 +284,8 @@ def python_signals(source):
     for test in functions:
         if not isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef)) or not test.name.startswith("test"):
             continue
+        if ".data[" in source:
+            yield from api_readbacks(test)
         yield from _api_examples(test)
         assignments, seeds = {}, set()
         for node in test.body:
@@ -384,15 +391,23 @@ def _readback(statement, title):
             pairs = list(_split(request[1][0][2]))
             if not all(len(p) > 2 and p[1][0] == "=>" and _literal(p[0][0]) for p in pairs):
                 continue
-            supplied = {_literal(p[0][0]) for p in pairs}
+            supplied = {_literal(p[0][0]): p[2:] for p in pairs}
+            if len(supplied) != len(pairs):
+                continue
             action = "create" if statement[calls[0]][0] == "post" else "update"
             for entry in _split(args[2][0][2]):
                 field = _literal(entry[0][0]) if len(entry) == 1 else ""
                 if _safe(field) and field not in supplied:
                     yield field, entry[0][1], "required", True, action, "", "omitted-input"
+                elif _safe(field) and len(supplied[field]) == 1:
+                    literal = supplied[field][0][0]
+                    if re.fullmatch(r"0|[1-9][0-9]{0,14}", literal):
+                        for bound in ("min", "max"):
+                            yield field, entry[0][1], bound, None, action, "", "rejected-number", int(literal)
 
 
 def php_signals(source):
+    yield from pest_signals(source, same_subject)
     if not re.search(r"assertUnprocessable|assertStatus\s*\(\s*422|assertSessionHasErrors|"
                      r"""assert(?:Same|Equals)\s*\(\s*['"][^'"\n]{1,96}['"]\s*,\s*\$\w+->\w+\s*\)""", source):
         return
@@ -401,7 +416,7 @@ def php_signals(source):
             continue
         items = group[2]
         for i, item in enumerate(items):
-            if item[0] != "function" or i+3 >= len(items) or not items[i+1][0].startswith("test"):
+            if item[0] != "function" or i+3 >= len(items) or not items[i+1][0].startswith(("test", "it_")):
                 continue
             title = items[i+1][0]
             body = next((k for k in items[i+3:i+12] if k[0] in ("{", ";")), None)
@@ -433,7 +448,7 @@ def php_signals(source):
 
 
 def same_subject(owner, target):
-    name = _token(re.sub("Create|Store|Edit|Update|Patch|Request|Model|Form", "", owner))
+    name = _token(re.sub("Create|Store|Edit|Update|Patch|Add(?=[A-Z])|Request|Model|Form", "", owner))
     plural = name[:-1] + "ies" if name.endswith("y") else name + "s"
     if name.endswith(("s", "x", "z", "ch", "sh")):
         plural = name + "es"

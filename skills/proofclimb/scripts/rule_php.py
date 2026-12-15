@@ -2,7 +2,7 @@
 import re
 from fixture_plan import _safe
 
-_TOKEN = re.compile(r"""(?s)\s+|//[^\n]*|/\*.*?\*/|\#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\$?\w+|=>|->|::|\.\.\.|.""")
+_TOKEN = re.compile(r"""(?s)\s+|//[^\n]*|/\*.*?\*/|\#\[|\#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\$?\w+|=>|->|::|\.\.\.|.""")
 _OPEN = {"(": ")", "[": "]", "{": "}"}
 
 
@@ -14,6 +14,14 @@ def _tree(source):
         start = line
         if "\n" in raw:
             line += raw.count("\n")
+        if raw == "#[":
+            # PHP 8 attributes, including nested multiline arrays, are
+            # metadata. Consume the balanced group without exposing its keys.
+            if len(stack) >= 100:
+                raise ValueError()
+            stack.append((target, "]"))
+            target = []
+            continue
         if raw.isspace() or raw[0] in "/#" and raw != "/":
             continue
         if raw in _OPEN:
@@ -24,6 +32,8 @@ def _tree(source):
                 raise ValueError()
             target = group
         elif raw in (")", "]", "}"):
+            if not stack:
+                raise ValueError()
             target, end = stack.pop()
             if end != raw:
                 raise ValueError()
@@ -146,6 +156,8 @@ def parse(source, file=""):
         methods.parent, methods.ambiguous = parent, unsupported or name in result
         methods.private, methods.static, methods.protected = set(), set(), set()
         methods.declared = set()
+        methods.services = {}
+        methods.final = any(k[0] == "final" for k in nodes[max(i-2, 0):i])
         methods.abstract = i > 0 and nodes[i-1][0] == "abstract"
         for j, n in enumerate(body):
             if n[0] == "use" and j+2 < len(body) and body[j+2][0] == ";":
@@ -156,7 +168,7 @@ def parse(source, file=""):
                     continue
                 public = not any(t[0] in ("protected", "private") for t in body[max(0, j-2):j])
                 for item in _split(body[j+1:end]):
-                    if item[0][0] in ("int", "string"):
+                    if item[0][0] in ("int", "string", "array"):
                         item = item[1:]
                     if len(item) < 3 or item[1][0] != "=":
                         continue
@@ -173,6 +185,11 @@ def parse(source, file=""):
                     methods.backing[body[j+1][0]] = _literal(body[j+3][0])
             if n[0] != "function" or j+2 >= len(body) or body[j+2][0] != "(":
                 continue
+            if body[j+1][0] == "__construct":
+                for param in _split(body[j+2][2]):
+                    if (len(param) == 4 and param[0][0] in ("private", "protected", "public")
+                            and param[1][0] == "readonly" and param[3][0].startswith("$")):
+                        methods.services[param[3][0][1:]] = param[2][0], param[2][1]
             methods.declared.add(body[j+1][0].lower())
             block = next((k for k in body[j+3:j+20] if k[0] in ("{", ";")), None)
             if block and block[2]:
@@ -261,6 +278,48 @@ def _builder(index, file, scope, arg):
                 or not all(_safe(v) for v in values)):
             return
         yield "in:" + ",".join(values), line, None, [(origin, n) for n in enum.cases.values()]
+    elif method == "in" and len(arg) == 4 and len(params) == 4 and params[1][0] == "::":
+        # Only the exact backing-value projection covers every enum case.
+        helper = params[2][0]
+        try:
+            origin, enum = _definition(index, file, scope, params[0][0], "enum")
+        except ValueError:
+            return
+        if (enum.ambiguous or helper not in enum.static or helper in enum.private or helper in enum.protected
+                or params[3][0] != "(" or params[3][2] or enum[helper][0]):
+            return
+        body = enum[helper][1]
+        if _names(body) != ["return", "array_column", "(", ";"]:
+            return
+        args = body[2][2]
+        values = list(enum.backing.values())
+        if (len(args) == 6 and _names(args[:5]) == ["self", "::", "cases", "(", ","] and not args[3][2]
+                and _literal(args[5][0]) == "value" and 0 < len(values) <= 64
+                and len(set(values)) == len(enum.cases) and all(_safe(v) for v in values)):
+            refs = [(origin, n) for n in enum.cases.values()] + [(origin, body[1][1])]
+            yield "in:" + ",".join(values), line, None, refs
+    elif method == "in" and len(arg) == 4 and _names(params) == ["["]:
+        options, refs = [], []
+        try:
+            for item in _split(params[0][2]):
+                value, links = index.symbols.key(file, scope, item)
+                if not _safe(value) or len(options) >= 64:
+                    return
+                options.append(value)
+                refs.extend(links)
+        except ValueError:
+            return
+        if options:
+            yield "in:" + ",".join(options), line, None, refs
+    elif method == "in" and len(arg) == 4 and len(params) == 3:
+        try:
+            origin, _, array, refs = index.symbols.array(file, scope, params)
+        except ValueError:
+            return
+        entries = list(_split(array[0][2]))
+        if 0 < len(entries) <= 64 and all(len(x) == 1 and _safe(_literal(x[0][0])) for x in entries):
+            refs.extend((origin, x[0][1]) for x in entries)
+            yield "in:" + ",".join(_literal(x[0][0]) for x in entries), line, None, refs
     elif method in ("string", "numeric") and not params:
         terms = [(method, line, None)]
         for i in range(4, len(arg), 3):
@@ -341,6 +400,10 @@ def _flatten(items, resolve, enum=None, limit=None, builder=None):
                     if all(options):
                         yield "in:" + ",".join(name for name, _ in options), arg[0][1], None, [
                             ref for _, ref in options]
+                    elif builder:
+                        yield from builder(arg)
+            elif builder:
+                yield from builder(arg)
         elif builder:
             yield from builder(arg)
 
@@ -572,6 +635,29 @@ class _Constants:
         raw, other = self.lookup(src, cls, value, seen + ((cls.identity, symbol),))
         return raw, refs + other
 
+    def array(self, file, scope, expr):
+        """Resolve a literal class map or its aliases, preserving lexical scope."""
+        refs = []
+        for _ in range(8):
+            if (scope.ambiguous or len(expr) != 3 or expr[1][0] != "::"
+                    or not re.fullmatch(r"[a-zA-Z_]\w*", expr[2][0])):
+                raise ValueError()
+            receiver, _, name = _names(expr)
+            origin = scope
+            if receiver != "self":
+                if receiver in ("parent", "static", "namespace"):
+                    raise ValueError()
+                file, scope = _definition(self.index, file, scope, receiver, "class")
+            if scope.ambiguous or scope.kind != "class" or name not in scope.constants:
+                raise ValueError()
+            expr, line, public = scope.constants[name]
+            if not public and scope is not origin:
+                raise ValueError()
+            refs.append((file, line))
+            if _names(expr) == ["["]:
+                return file, scope, expr, refs
+        raise ValueError()
+
     def key(self, file, scope, tokens):
         if not tokens:
             raise ValueError()
@@ -660,6 +746,104 @@ def _optional_prefix(params):
     return "{" + names[0] + "}", names[-1][1:-1]
 
 
+def _scalar_args(params, supplied, incoming):
+    """Track typed context separately from a record. Never read the header value."""
+    formal, actual = list(_split(params)), list(_split(supplied))
+    if not 0 < len(actual) <= len(formal) <= 8:
+        raise ValueError()
+    result = {}
+    for i, spec in enumerate(formal):
+        if (len(spec) not in (2, 4) or not re.fullmatch(r"\$\w+", spec[1][0])
+                or len(spec) == 4 and spec[2][0] != "="):
+            raise ValueError()
+        kind, var = _names(spec[:2])
+        expr = actual[i] if i < len(actual) else spec[3:]
+        words = _names(expr)
+        value = None
+        if (len(words) == 1 and isinstance(incoming, dict) and words[0] in incoming
+                and incoming[words[0]][0] == kind):
+            value = incoming[words[0]][1]
+        elif (kind == "int" and len(words) == 5 and words[:3] == ["(", "$this", "->"]
+              and words[3] in {"header", "input", "route", "query"} and words[4] == "("
+              and _names(expr[0][2]) == ["int"] and len(expr[4][2]) == 1 and _literal(expr[4][2][0][0])):
+            pass
+        elif len(words) == 1 and kind == "string" and _safe(_literal(words[0])):
+            value = _literal(words[0])
+        elif len(words) != 1 or not (kind == "bool" and words[0] in ("true", "false")
+                                    or kind == "int" and re.fullmatch(r"\d{1,12}", words[0])):
+            raise ValueError()
+        result[var] = kind, value
+    return result
+
+
+def _removed_prefix(loop, var):
+    """Only a complete foreach over array_keys with one exact prefix deletion."""
+    guard, body = loop[1][2], loop[2][2]
+    if (len(guard) != 4 or _names(guard[:3]) != ["array_keys", "(", "as"]
+            or _names(guard[1][2]) != [var] or _names(body) != ["if", "(", "{"]):
+        raise ValueError()
+    key, test, change = guard[3][0], body[1][2], body[2][2]
+    if (not key.startswith("$") or key == var or _names(test) != ["str_starts_with", "("]
+            or _names(change) != ["unset", "(", ";"] or _names(change[1][2]) != [var, "["]
+            or _names(change[1][2][1][2]) != [key]):
+        raise ValueError()
+    args = test[1][2]
+    if len(args) != 3 or _names(args[:2]) != [key, ","] or not _literal(args[2][0]):
+        raise ValueError()
+    return _literal(args[2][0])
+
+
+def _record_arg(index, file, scope, params, value, caller, incoming):
+    """Bind one model parameter, never infer a record from a scalar id or a variable name."""
+    spec = _names(params)
+    optional = spec[-2:] == ["=", "null"]
+    nullable = spec[:1] == ["?"] or optional
+    if optional:
+        spec = spec[:-2]
+    if spec[:1] == ["?"]:
+        spec = spec[1:]
+    if (len(spec) != 2 or not re.fullmatch(r"\$\w+", spec[1])
+            or not re.fullmatch(r"[A-Za-z_]\w*", spec[0])
+            or spec[0] in ("self", "static", "parent", "string", "int", "bool", "array", "object")):
+        raise ValueError()
+    model_path, model = _definition(index, file, scope, spec[0], "class")
+    if model.ambiguous:
+        raise ValueError()
+    expected = model.identity
+    if not value or _names(value) == ["null"]:
+        if not (optional if not value else nullable):
+            raise ValueError()
+        mode = "none"
+    elif isinstance(incoming, tuple) and _names(value) == [incoming[0]]:
+        _, identity, mode = incoming
+        if identity != expected or (mode == "none" and not nullable):
+            raise ValueError()
+    elif _names(value) == ["$this", "->", "parameter", "("]:
+        args = value[3][2]
+        if (len(args) != 5 or not _safe(_literal(args[0][0])) or args[1][0] != ","
+                or _names(args[3:]) != ["::", "class"] or caller.ambiguous
+                or caller.resolve(args[2][0]) != expected):
+            raise ValueError()
+        mode = "ignore-bound-model"
+    else:
+        raise ValueError()
+    return (spec[1], expected, mode), [(file, params[0][1]), (model_path, model.line)]
+
+
+def _record_unique(scope, arg, record, field):
+    """Only an exact imported unique builder using the same declared parameter."""
+    if (not record or scope.ambiguous or len(arg) != 7
+            or _names(arg[1:]) != ["::", "unique", "(", "->", "ignore", "("]
+            or scope.resolve(arg[0][0]) != "Illuminate\\Validation\\Rule"
+            or _names(arg[6][2]) != [record[0]]):
+        return None
+    params = arg[3][2]
+    if (len(params) == 3 and params[1][0] == "," and _literal(params[2][0]) == field
+            and _safe(_literal(params[0][0]))):
+        return "unique:" + _literal(params[0][0]) + "," + field
+    return None
+
+
 def _map_intersection(left, right):
     """Unknown winners must still shadow earlier entries in a later array_merge."""
     result = {}
@@ -668,13 +852,13 @@ def _map_intersection(left, right):
         if not a or not b:
             result[key] = None
             continue
-        src, pair, chain, refs, scope = a
+        src, pair, chain, refs, scope, _ = a
         directives, _ = _common_literals(pair[2:], b[1][2:])
         if not directives:
             result[key] = None
             continue
         supported = [(src, pair[0][1]), (b[0], b[1][0][1])] + b[2] + b[3]
-        result[key] = src, pair[:2] + directives, chain, refs + supported, scope
+        result[key] = src, pair[:2] + directives, chain, refs + supported, scope, None
     return result
 
 
@@ -836,18 +1020,122 @@ def _preparation(program, src, gap):
     return visit(program, {})
 
 
+def _merge_roots(cls, name, args, budget):
+    """Upper bound on keys a dynamic helper may replace, never rules from a loop."""
+    budget[0] -= 1
+    if budget[0] < 0 or name not in cls.static or name not in cls:
+        raise ValueError()
+    params, body = cls[name]
+    given, expected = list(_split(args)), list(_split(params))
+    if (len(given) != len(expected) or len(body) < 7 or body[-3][0] != "return"
+            or not body[-2][0].startswith("$") or body[-1][0] != ";"
+            or any(_contains(body, t) for t in ("$", "extract", "eval", "include", "require"))):
+        raise ValueError()
+    var, line, _ = body[-2]
+    roots, bindings, links = set(), {}, {line}
+    for param, value in zip(expected, given):
+        if len(value) == 1 and len(param) == 2 and param[0][0] == "string":
+            bindings[param[1][0]] = value[0][0]
+    if any(_contains(body, key) for key in bindings):
+        raise ValueError()
+
+    def add(key):
+        if len(key) != 1:
+            raise ValueError()
+        raw, n, _ = key[0]
+        for param, value in bindings.items():
+            if raw.startswith('"{' + param + '}.'):
+                raw = value
+                break
+        match = re.match(r"""^['"]([A-Za-z_]\w*)(?:\.|['"]$)""", raw)
+        if not match:
+            raise ValueError()
+        roots.add(match[1])
+        links.add(n)
+
+    initialized = False
+
+    def walk(tokens, nested=False):
+        nonlocal initialized
+        i, names = 0, _names(tokens)
+        while i < len(tokens):
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError()
+            if names[i] in {"if", "foreach"} and names[i+1:i+3] == ["(", "{"]:
+                if _contains(tokens[i+1][2], var):
+                    raise ValueError()
+                walk(tokens[i+2][2], True)
+                i += 3
+                continue
+            end = names.index(";", i)
+            stmt, words, i = tokens[i:end], names[i:end], end+1
+            if words == [var, "=", "["] and not initialized and not nested:
+                if _contains(stmt[2][2], var):
+                    raise ValueError()
+                initialized = True
+                for pair in _split(stmt[2][2]):
+                    if len(pair) < 3 or pair[1][0] != "=>":
+                        raise ValueError()
+                    add(pair[:1])
+            elif initialized and words[:3] == [var, "[", "="] and not _contains(stmt[1:], var):
+                add(stmt[1][2])
+            elif initialized and words == [var, "=", "array_merge", "("]:
+                left, call = _split(stmt[3][2])
+                if (_names(left) != [var] or len(call) != 4 or _names(call[:2]) != ["self", "::"]
+                        or call[3][0] != "(" or _contains(call, var)):
+                    raise ValueError()
+                keys, proof = _merge_roots(cls, call[2][0], call[3][2], budget)
+                roots.update(keys)
+                links.update(proof)
+            elif words != ["continue"] and not (len(words) > 2 and words[0].startswith("$")
+                    and words[1] == "=" and not _contains(stmt, var) and "return" not in words):
+                raise ValueError()
+    walk(body[:-3])
+    if not initialized:
+        raise ValueError()
+    return roots, links
+
+
 def _request_map(index, file, methods, symbols, gap=None, inherited=None):
     """Resolve a bounded subset of PHP maps with last-key-wins and explicit removals."""
     if gap is None:
         gap = lambda *args: None
     budget = [96]
 
-    def resolve(expr, src, scope, path, chain, variables, prefix):
+    def dispatch(receiver, name, src, scope, line):
+        via = []
+        if receiver == "parent" and scope.parent:
+            target, cls, via = _ancestor(index, src, scope, name)
+        elif receiver == "static":
+            # A declaration candidate on the concrete owner only. Never pick an
+            # inherited or overridden method by guessing a runtime receiver.
+            if (scope is not methods or scope.kind != "class" or scope.abstract
+                    or name not in scope.static or scope.ambiguous
+                    or len(index.lookup.get(("class", scope.identity), ())) != 1):
+                raise ValueError()
+            gap(src, line, "check-late-static-binding")
+            target, cls = src, scope
+        elif receiver not in ("$this", "self"):
+            candidates = index.lookup.get(("class", scope.resolve(receiver)), ())
+            if len(candidates) != 1 or scope.ambiguous:
+                raise ValueError()
+            target, cls = candidates[0]
+            if (cls.ambiguous or name not in cls.static
+                    or cls is not scope and (name in cls.private or name in cls.protected)):
+                raise ValueError()
+        elif receiver == "$this" and name not in scope.private:
+            target, cls, via = _local_method(index, file, methods, name)
+        else:
+            target, cls, via = _local_method(index, src, scope, name)
+        return target, cls, via
+
+    def resolve(expr, src, scope, path, chain, variables, prefix, record):
         budget[0] -= 1
         if budget[0] < 0 or len(path) > 8 or not expr:
             raise ValueError()
         def child(part):
-            return resolve(part, src, scope, path, chain, variables, prefix)
+            return resolve(part, src, scope, path, chain, variables, prefix, record)
 
         names = _names(expr)
         arms = _ternary(expr)
@@ -893,61 +1181,111 @@ def _request_map(index, file, methods, symbols, gap=None, inherited=None):
                     common, lines = _common_literals(*options)
                     refs.extend((src, n) for n in lines)
                     pair = pair[:2] + common
-                result[field] = src, pair, chain, refs, scope
+                result[field] = src, pair, chain, refs, scope, record
             return result
+        if len(names) == 3 and names[1] == "::":
+            origin, cls, literal, via = symbols.array(src, scope, expr)
+            return resolve(literal, origin, cls, path + [(id(cls), names[2])],
+                           chain + [(src, expr[0][1])] + via, {}, None, None)
         if names == ["array_merge", "("]:
             result = {}
-            for part in _split(expr[1][2]):
-                result.update(child(part))
+            parts = list(_split(expr[1][2]))
+            for part in parts:
+                try:
+                    result.update(child(part))
+                except ValueError:
+                    # Restrict partial maps to a direct top-level merge. An
+                    # outer spread must never revive an overwritten key.
+                    if (len(parts) != 2 or part is not parts[-1] or len(path) != 1
+                            or expr != scope["rules"][1][1:-1] or not result or len(part) != 4
+                            or part[1][0] != "::" or part[3][0] != "(" or part[0][0] in ("parent", "static")):
+                        raise
+                    target, cls, via = dispatch(part[0][0], part[2][0], src, scope, part[0][1])
+                    roots, links = _merge_roots(cls, part[2][0], part[3][2], budget)
+                    proof = [(src, part[0][1]), *via, *((target, n) for n in sorted(links))]
+                    gap(src, part[0][1], "partial-dynamic-map")
+                    result = {k: (*v[:3], v[3] + proof, *v[4:]) for k, v in result.items()
+                              if v and k.split(".")[0] not in roots and not k.startswith("*")}
             return result
         if "+" in names and names.count("+") == 1:
             pivot = names.index("+")
             # PHP array union preserves the left value on a collision.
             return {**child(expr[pivot+1:]), **child(expr[:pivot])}
-        if (len(names) != 4 or names[3] != "(" or expr[3][2]
-                or names[1] != "::" and names[:2] != ["$this", "->"]):
-            raise ValueError()
-        receiver, name = names[0], names[2]
-        via = []
-        if receiver == "parent" and scope.parent:
-            target, cls, via = _ancestor(index, src, scope, name)
-        elif receiver == "static":
-            # A declaration candidate on the concrete owner only. Never pick an
-            # inherited or overridden method by guessing a runtime receiver.
-            if (scope is not methods or scope.kind != "class" or scope.abstract
-                    or name not in scope.static or scope.ambiguous
-                    or len(index.lookup.get(("class", scope.identity), ())) != 1):
+        if (len(names) == 6 and names[:2] == ["$this", "->"] and names[3] == "->"
+                and names[-1] == "(" and names[2] in scope.services):
+            # A readonly promoted property on a final concrete service has
+            # one declared method table. Do not guess interface bindings.
+            receiver, line = scope.services[names[2]]
+            target, cls = _definition(index, src, scope, receiver, "class")
+            name = names[4]
+            if (scope.ambiguous or cls.ambiguous or not cls.final or name not in cls
+                    or name in cls.static or name in cls.private or name in cls.protected):
                 raise ValueError()
-            gap(src, expr[0][1], "check-late-static-binding")
-            target, cls = src, scope
-        elif receiver not in ("$this", "self"):
-            candidates = index.lookup.get(("class", scope.resolve(receiver)), ())
-            if len(candidates) != 1 or scope.ambiguous:
-                raise ValueError()
-            target, cls = candidates[0]
-            if (cls.ambiguous or name not in cls.static
-                    or cls is not scope and (name in cls.private or name in cls.protected)):
-                raise ValueError()
-        elif receiver == "$this" and name not in scope.private:
-            target, cls, via = _local_method(index, file, methods, name)
+            via = [(src, line), (target, cls.line)]
+            gap(src, expr[0][1], "verify-injected-service")
+            expr = expr[2:]
+        elif len(names) == 4 and names[3] == "(" and (
+                names[1] == "::" or names[:2] == ["$this", "->"]):
+            receiver, name = names[0], names[2]
+            target, cls, via = dispatch(receiver, name, src, scope, expr[0][1])
         else:
-            target, cls, via = _local_method(index, src, scope, name)
+            raise ValueError()
         if name not in cls or (id(cls), name) in path:
             raise ValueError()
-        return method(target, cls, name, path + [(id(cls), name)], chain + [(src, expr[0][1])] + via)
+        params, inner = cls[name]
+        if (name in cls.static or len(names) == 6) and _contains(inner, "$this"):
+            raise ValueError()
+        binding = None
+        if expr[3][2] or params and params[-1][0] == "null":
+            if params and params[0][0] in {"int", "string", "bool"}:
+                if name not in cls.static or cls.ambiguous or scope.ambiguous:
+                    raise ValueError()
+                values = _scalar_args(params, expr[3][2], record)
+                via.append((target, params[0][1]))
+                return method(target, cls, name, path + [(id(cls), name)],
+                              chain + [(src, expr[0][1])] + via, values)
+            binding, refs = _record_arg(index, target, cls, params, expr[3][2], scope, record)
+            via.extend(refs)
+            if binding[-1] != "none":
+                gap(src, expr[0][1], "verify-model-binding")
+            if _contains(inner, binding[0]) and (
+                    inner[0][0] != "return" or _contains(inner, "&") or _contains(inner, "=")):
+                raise ValueError()
+        return method(target, cls, name, path + [(id(cls), name)], chain + [(src, expr[0][1])] + via, binding)
 
-    def method(src, scope, name, path, chain):
+    def method(src, scope, name, path, chain, record=None):
         params, body = scope[name]
-        default = _optional_prefix(params) if chain else None
+        default = _optional_prefix(params) if chain and not record else None
         if default and _contains(body, params[-3][0]):
             raise ValueError()
+        if isinstance(record, dict):
+            if _names(body) == ["return", "[", ";"]:
+                # Substitute declared string arguments only in exact key positions.
+                pairs = []
+                for part in _split(body[1][2]):
+                    raw, line, _ = part[0]
+                    if len(part) >= 3 and part[1][0] == "=>":
+                        for var, (kind, val) in record.items():
+                            if kind != "string" or not val:
+                                continue
+                            token = '"{' + var + '}'
+                            if raw == var or raw.startswith(token):
+                                key = val if raw == var else val + raw[len(token):-1]
+                                if re.fullmatch(r"[a-zA-Z0-9_.*]+", key):
+                                    part = [("'" + key + "'", line, None), *part[1:]]
+                                break
+                    pairs.extend([*part, (",", line, None)])
+                return resolve([("[", body[1][1], pairs)], src, scope, path, chain, {}, None, record)
+            if _contains(body, "&") or any(body[i][0] in record and body[i+1][0] == "="
+                                           for i in range(len(body)-1)):
+                raise ValueError()
         if chain and "if" in _names(body) and "return" in _names(body) and "[" in _names(body):
             paths = _branches(body)
             gap(src, body[0][1], "conditional-helper-map")
             result = {}
             for field in sorted(set().union(*(set(m) for _, m in paths))):
                 entries = [m.get(field) for _, m in paths]
-                result[field] = ((src, entries[0], chain, [], scope)
+                result[field] = ((src, entries[0], chain, [], scope, None)
                                  if all(entries) and all(p == entries[0] for p in entries) else None)
             return result
         offset = next((i for i, n in enumerate(body) if n[0] == "return"), None)
@@ -955,7 +1293,7 @@ def _request_map(index, file, methods, symbols, gap=None, inherited=None):
             if _contains(body[:offset], "return"):
                 raise ValueError()
             variables = _preparation(body[:offset], src, gap)
-            return resolve(body[offset+1:offset+2], src, scope, path, chain, variables, default)
+            return resolve(body[offset+1:offset+2], src, scope, path, chain, variables, default, record)
         statements = list(_split(body, ";"))
         if not statements or statements[-1][0][0] != "return":
             raise ValueError()
@@ -965,8 +1303,20 @@ def _request_map(index, file, methods, symbols, gap=None, inherited=None):
             var = value[0][0]
             if [x[0] for x in prefix[0][:2]] != [var, "="]:
                 raise ValueError()
-            result = resolve(prefix[0][2:], src, scope, path, chain, {}, default)
+            result = resolve(prefix[0][2:], src, scope, path, chain, {}, default, record)
             for change in prefix[1:]:
+                if _names(change[:3]) == ["foreach", "(", "{"]:
+                    strip = _removed_prefix(change, var)
+                    result = {k: v for k, v in result.items() if not k.startswith(strip)}
+                    change = change[3:]
+                if len(change) > 3 and _names(change[:3]) == [var, "[", "="]:
+                    key = change[1][2]
+                    if len(key) != 1 or not _literal(key[0][0]) or _contains(change[3:], var):
+                        raise ValueError()
+                    pair = [*key, ("=>", change[2][1], None), *change[3:]]
+                    result.update(resolve([("[", change[1][1], pair)], src, scope, path,
+                                          chain, {}, default, record))
+                    continue
                 if [n[0] for n in change] != ["unset", "("]:
                     raise ValueError()
                 for part in _split(change[1][2]):
@@ -978,7 +1328,7 @@ def _request_map(index, file, methods, symbols, gap=None, inherited=None):
         if any(len(p) < 3 or not p[0][0].startswith("$") or p[1][0] != "=" for p in prefix):
             raise ValueError()
         variables = _preparation(body[:offset], src, gap) if prefix else {}
-        return resolve(value, src, scope, path, chain, variables, default)
+        return resolve(value, src, scope, path, chain, variables, default, record)
 
     origin, scope, via = inherited or (file, methods, [])
     chain = [(file, methods.line), *via] if inherited else []
@@ -1147,6 +1497,17 @@ def _branches(body):
                 continue
             if names[:3] == ["return", var, ";"]:
                 yield scope, mapping
+                return
+            if names[:3] == ["return", "[", ";"]:
+                returned = {}
+                for pair in _split(program[1][2]):
+                    if _names(pair) == ["...", var]:
+                        returned.update(mapping)
+                    elif len(pair) >= 3 and pair[1][0] == "=>" and _literal(pair[0][0]):
+                        returned[_literal(pair[0][0])] = pair
+                    else:
+                        raise ValueError()
+                yield scope, returned
                 return
             if names[:3] == ["if", "(", "{"]:
                 guard = [t[0] for t in program[1][2]]
@@ -1351,8 +1712,8 @@ def php_rules(index, file, action, gap):
         _, body = (inherited[1] if inherited else methods)["rules"]
         try:
             mapping = _request_map(index, file, methods, symbols, gap, inherited)
-            items = [(key, src, pair, chain, action(owner), refs, owner_scope)
-                     for key, (src, pair, chain, refs, owner_scope) in mapping.items()]
+            items = [(key, src, pair, chain, action(owner), refs, owner_scope, record)
+                     for key, (src, pair, chain, refs, owner_scope, record) in mapping.items()]
         except ValueError:
             if inherited:
                 gap(file, methods.line, "dynamic-inherited-request")
@@ -1365,10 +1726,10 @@ def php_rules(index, file, action, gap):
                     gap(file, body[-6][1], "input-dependent-dispatch")
                 else:
                     paths = _branches(body)
-                items = [(field, file, pair, [], scope, [(file, n) for n in refs] + linked, methods)
+                items = [(field, file, pair, [], scope, [(file, n) for n in refs] + linked, methods, None)
                          for field, pair, scope, refs in _shared_rules(
                              paths, action(owner), lambda line: gap(file, line, "check-branch-scope"))]
-                items += [(key, src, pair, chain, action(owner), refs, owner_scope)
+                items += [(key, src, pair, chain, action(owner), refs, owner_scope, None)
                           for key, src, pair, chain, refs, owner_scope in delegated]
             except (ValueError, KeyError):
                 continue
@@ -1395,7 +1756,7 @@ def php_rules(index, file, action, gap):
                 pass
             gap(file, body[0][1], "dynamic-helper")
 
-        for field, definition, pair, chain, operation, refs, owner_scope in items:
+        for field, definition, pair, chain, operation, refs, owner_scope, record in items:
             contact = field in ("phone", "address", "email", "mobile", "username")
             flag = re.fullmatch(r"(?:default|use|has|is)_(?:email|phone|address|mobile)", field)
             if not (contact or flag or
@@ -1432,6 +1793,13 @@ def php_rules(index, file, action, gap):
 
             pieces = list(_flatten(pair[2:], resolve, enum, limit,
                                    lambda arg: _builder(index, definition, owner_scope, arg)))
+            bound_rules = []
+            if isinstance(record, tuple) and len(pair) == 3 and pair[2][0] == "[":
+                for arg in _split(pair[2][2]):
+                    rule = _record_unique(owner_scope, arg, record, field)
+                    if rule:
+                        bound_rules.append((rule, arg[2][1], None, [(definition, arg[5][1])]))
+                pieces.extend(bound_rules)
             current = False
             if (operation == "update" and not pieces and len(pair) == 8 and pair[3][0] == "."
                     and _names(pair[5:]) == ["::", "id", "("] and not pair[7][2]
@@ -1450,8 +1818,21 @@ def php_rules(index, file, action, gap):
                     gap(definition, pair[0][1], "check-unique-exception")
             if not pieces or _conditional(pair[2:]) or _static_prefix(pair[2:]):
                 gap(definition, pair[0][1], "dynamic-rule")
+            expanded = []
+            for piece in pieces:
+                if piece[0].startswith("between:"):
+                    text, *rest = piece
+                    bounds = re.fullmatch(r"between:(-?\d{1,20}),(-?\d{1,20})", text)
+                    if bounds and int(bounds[1]) <= int(bounds[2]):
+                        expanded.extend([("min:" + bounds[1], *rest), ("max:" + bounds[2], *rest)])
+                    else:
+                        gap(definition, pair[0][1], "dynamic-range")
+                else:
+                    expanded.append(piece)
+            pieces = expanded
             kinds = {x[0] for x in pieces}
-            for text, line, src, *extra in pieces:
+            for piece in pieces:
+                text, line, src, *extra = piece
                 refs = evidence.union(*extra)
                 kind, _, arg = text.partition(":")
                 if kind in ("required", "nullable") and not arg:
@@ -1465,13 +1846,18 @@ def php_rules(index, file, action, gap):
                     value = True
                     gap(src or definition, line, "check-unique-filter")
                 elif kind in ("min", "max") and re.fullmatch(r"-?\d{1,20}", arg):
+                    numeric = any(x in {"numeric", "integer", "decimal"} or
+                                  re.fullmatch(r"decimal:\d{1,5}(?:,\d{1,5})?", x) for x in kinds)
+                    if numeric and "string" in kinds or kinds.intersection({"file", "image", "array"}):
+                        gap(definition, pair[0][1], "ambiguous-measure")
+                        continue
                     if "string" in kinds:
                         kind += "_length"
-                    elif field in string_fields and kinds.isdisjoint({"numeric", "integer", "file", "image", "array"}):
+                    elif field in string_fields and not numeric:
                         refs.add((file, string_fields[field]))
                         gap(file, string_fields[field], "check-conversion-scope")
                         kind += "_length"
-                    elif not kinds.intersection({"integer", "numeric", "decimal"}):
+                    elif not numeric:
                         gap(definition, pair[0][1], "ambiguous-measure")
                         continue
                     value = int(arg)
@@ -1484,6 +1870,8 @@ def php_rules(index, file, action, gap):
                 item = dict(owner=owner, field=field, line=chain[0][1] if chain else pair[0][1],
                            action=operation, layer="request", rule=kind, value=value,
                            references=sorted(refs), consumers=usage)
+                if bound_rules and kind == "unique" and record[-1] != "none" and piece in bound_rules:
+                    item["unique_scope"] = record[-1]
                 if current and kind == "unique":
                     item["unique_scope"] = "ignore-current"
                 yield item

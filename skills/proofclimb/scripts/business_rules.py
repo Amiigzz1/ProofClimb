@@ -92,6 +92,7 @@ def _parse_python(file, source):
     tree = ast.parse(source)
     info = {"constants": dict(_assignments(tree)), "imports": {}, "owners": [], "classes": {}}
     info["lines"] = {}
+    info["stars"] = []
     info["rebound"] = set()
     seen = set()
     for name, changed in _writes(tree.body):
@@ -107,6 +108,8 @@ def _parse_python(file, source):
             base = prefix[:-item.level] if item.level else []
             module = ".".join(base + ([item.module] if item.module else []))
             for name in item.names:
+                if name.name == "*":
+                    info["stars"].append((module, item.lineno))
                 info["imports"][name.asname or name.name] = (module, name.name)
                 info["lines"][name.asname or name.name] = item.lineno
         if isinstance(item, ast.Import):
@@ -122,6 +125,34 @@ def _parse_python(file, source):
     return info
 
 
+def _exported_class(index, package, symbol, proof):
+    """Follow one explicit __all__ export only when every sibling is known."""
+    exports = index[package]["stars"]
+    if not exports or len(exports) > 24 or symbol in index[package]["bindings"]:
+        return None
+    matches = []
+    for module, line in exports:
+        paths = index.paths.get(module, ())
+        if len(paths) != 1:
+            return None
+        src = paths[0]
+        data = index[src]
+        names = data["constants"].get("__all__")
+        if ("__all__" in data["rebound"] or not isinstance(names, (ast.List, ast.Tuple))
+                or len(names.elts) > 256 or not all(isinstance(n, ast.Constant)
+                                                   and type(n.value) is str for n in names.elts)):
+            return None
+        if any(n.value == symbol for n in names.elts):
+            if symbol not in data["classes"] or symbol in data["rebound"] or symbol in data["imports"]:
+                return None
+            matches.append((src, line, names.lineno))
+    if len(matches) == 1:
+        src, line, declared = matches[0]
+        proof.update(((package, line), (src, declared)))
+        return src
+    return None
+
+
 def _import_target(index, file, symbol, proof=None, depth=0):
     if depth >= 8:
         return None, ""
@@ -133,6 +164,19 @@ def _import_target(index, file, symbol, proof=None, depth=0):
         parts[0] = original
     else:
         parts = parts[1:]
+    # "from . import options" can bind a sibling module. A package
+    # attribute or a second possible module would make this ambiguous.
+    if original and len(parts) > 1:
+        siblings = index.paths.get(module + "." + original, ())
+        if siblings:
+            siblings = [k for k in siblings if _module(k).split(".")[0] == _module(file).split(".")[0]] or siblings
+            packages = index.paths.get(module, ())
+            if len(siblings) != 1 or any(original in index[k]["bindings"] or "*" in index[k]["imports"]
+                                          for k in packages):
+                return None, ""
+            if proof is not None:
+                proof.add((file, index[file]["lines"][symbol.split(".")[0]]))
+            module, parts = _module(siblings[0]), parts[1:]
     matches = index.paths.get(module, ())
     if len(matches) > 1:
         matches = [k for k in matches if _module(k).split(".")[0] == _module(file).split(".")[0]]
@@ -142,6 +186,8 @@ def _import_target(index, file, symbol, proof=None, depth=0):
     if proof is not None and parts and parts[0] in index[target]["imports"]:
         proof.add((target, index[target]["lines"][parts[0]]))
         return _import_target(index, target, name, proof, depth + 1)
+    if proof is not None and len(parts) == 2 and parts[1].isupper() and target.endswith("/__init__.py"):
+        target = _exported_class(index, target, parts[0], proof) or target
     return target, name
 
 
@@ -319,7 +365,8 @@ def _value(index, file, expr, proof, depth=0, budget=None):
             return _enum_values(index, origin, owner, proof, depth, budget)
         if len(parts) == 1 and parts[0].isupper() and not owner.decorator_list:
             attrs = [v for name, v in _assignments(owner) if name == parts[0]]
-            if len(attrs) == 1 and isinstance(attrs[0], ast.Constant):
+            if (len(attrs) == 1 and isinstance(attrs[0], ast.Constant) and
+                    [changed for key, changed in _writes(owner.body) if key == parts[0]] == [False]):
                 proof.add((origin, attrs[0].lineno))
                 return _value(index, origin, attrs[0], proof, depth+1, budget)
     return None
@@ -329,8 +376,20 @@ def _choices(values, types):
     if type(values) is not list or not values or len(values) > 128:
         return None
     result = []
-    for entry in values:
-        v = entry[0] if type(entry) is list and entry else entry
+    flat = []
+    for item in values:
+        if type(item) is list and len(item) == 2 and type(item[1]) is list:
+            if not all(type(v) is list and len(v) == 2 for v in item[1]):
+                return None
+            flat.extend(item[1])
+        else:
+            flat.append(item)
+    if not 0 < len(flat) <= 128:
+        return None
+    for entry in flat:
+        if type(entry) is list and len(entry) != 2:
+            return None
+        v = entry[0] if type(entry) is list else entry
         if type(v) not in (int, str) or len(str(v)) > 96:
             return None
         types.append("int" if type(v) is int else "str")
@@ -346,7 +405,60 @@ def _action(name):
     return "both"
 
 
+def _split_choices(index, file, expr, proof):
+    # Recognize only a pure projection of the exact split items.
+    if len(expr.args) != 1 or expr.keywords:
+        return None
+    src, symbol = _import_target(index, file, _name(expr.func), proof)
+    if not src or symbol in index[src]["rebound"]:
+        return None
+    fn = index[src]["helpers"].get(symbol)
+    if not fn or fn.decorator_list or len(fn.args.args) != 1:
+        return None
+    args = fn.args
+    if args.defaults or args.kwonlyargs or args.vararg or args.kwarg or args.posonlyargs:
+        return None
+    body = fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
+    if len(body) != 1 or not isinstance(body[0], ast.Return):
+        return None
+    comp = body[0].value
+    if not isinstance(comp, ast.ListComp) or len(comp.generators) != 1:
+        return None
+    loop, pair = comp.generators[0], comp.elt
+    if (not isinstance(loop.target, ast.Name) or loop.ifs or loop.is_async
+            or not isinstance(pair, (ast.List, ast.Tuple)) or len(pair.elts) != 2
+            or not all(_name(x) == loop.target.id for x in pair.elts)):
+        return None
+    call = loop.iter
+    if (not isinstance(call, ast.Call) or _name(call.func) != args.args[0].arg + ".split"
+            or len(call.args) != 1 or call.keywords or not isinstance(call.args[0], ast.Constant)):
+        return None
+    separator = call.args[0].value
+    raw = _value(index, file, expr.args[0], proof)
+    if not (type(raw) is str and 0 < len(raw) <= 2048 and type(separator) is str and 0 < len(separator) <= 4):
+        return None
+    proof.update(((src, fn.lineno), (src, comp.lineno)))
+    return raw.split(separator, 128)
+
+
+def _consumers(index):
+    """Track possible subclass consumers even when a mixin chain is ambiguous."""
+    refs = defaultdict(set)
+    for file, module in index.items():
+        for owner in module["owners"]:
+            for base in owner.bases:
+                name = _name(base)
+                if not name or name in ("models.Model", "forms.Form", "Model", "Form"):
+                    continue
+                src, symbol = _import_target(index, file, name)
+                if src and symbol in index[src]["classes"] and len(refs[src, symbol]) < 32:
+                    refs[src, symbol].add((file, owner.lineno))
+    return refs
+
+
 def _choice_refs(index, file, expr, proof, owner):
+    if isinstance(expr, ast.Call) and expr.args:
+        return _split_choices(index, file, expr, proof)
     name = _name(expr)
     local = dict(_assignments(owner))
     choices = local.get(name, expr)
@@ -357,6 +469,8 @@ def _choice_refs(index, file, expr, proof, owner):
         result = []
         for row in choices.elts:
             if not isinstance(row, (ast.List, ast.Tuple)) or not row.elts or len(result) >= 128:
+                return None
+            if len(row.elts) != 2 or isinstance(row.elts[1], (ast.List, ast.Tuple)):
                 return None
             key = row.elts[0]
             if _name(key) in local:
@@ -416,7 +530,8 @@ def _field_sources(index, file, owner, gap):
             return
         seen.add((file, owner.name))
         yield file, owner, hidden.copy(), path.copy()
-        if len(owner.bases) != 1:
+        if len(owner.bases) != 1 and not (len(owner.bases) == 2 and _name(owner.bases[1]) == "models.Model"
+                                          and index[file]["imports"].get("models") == ("django.db", "models")):
             return
         base = _name(owner.bases[0])
         if not base or base in ("models.Model", "Model", "forms.Form"):
@@ -548,7 +663,14 @@ def _declared(index, file, owner, gap):
             expr = kwargs[key]
             if isinstance(expr, (ast.Subscript, ast.BinOp, ast.IfExp, ast.Attribute, ast.Name)):
                 if local is None:
-                    local = {name for name, _ in _writes(owner.body)}
+                    local = defaultdict(list)
+                    for name, changed in _writes(owner.body):
+                        local[name].append(changed)
+                if isinstance(expr, ast.Name) and expr.id.isupper() and local.get(expr.id) == [False]:
+                    values = [v for k, v in _assignments(owner) if k == expr.id]
+                    if len(values) == 1 and isinstance(values[0], ast.Constant) and values[0].lineno < call.lineno:
+                        evidence.add((file, values[0].lineno))
+                        return _value(index, file, values[0], evidence)
                 if any(isinstance(n, ast.Name) and n.id in local for n in ast.walk(expr)):
                     return None
             return _value(index, file, expr, evidence)
@@ -752,9 +874,22 @@ def _member(row, sample, modules):
 
 def _matches(row, signal, modules):
     file, _, title, subject, reason, detail = signal
+    if isinstance(detail, dict) and detail.get("group"):
+        parts = row["file"].lower().split("/")
+        if "api" in parts:
+            pos = parts.index("api") + 1
+            if pos >= len(parts) or parts[pos] != detail["group"].lower():
+                return False
     if reason == "short-input" and not (type(row["value"]) is int and detail < row["value"]):
         return False
-    if subject and not same_subject(row["owner"], subject):
+    if reason in ("action-member", "input-member", "output-member") and not _member(row, detail[0], modules):
+        return False
+    if reason == "action-member":
+        if not (row["owner"].endswith("ActionRequest") and any(
+                same_subject(PurePosixPath(c["file"]).stem.removesuffix("Controller"), subject)
+                for c in row.get("consumers", []))):
+            return False
+    elif subject and not same_subject(row["owner"], subject):
         # A route group can corroborate an update only when a typed
         # consumer lives there and the test file is scoped to that group.
         if reason != "duplicate-response" or not (
@@ -764,7 +899,15 @@ def _matches(row, signal, modules):
             return False
     token = re.sub(r"Create|Store|Edit|Update|Patch|Request|Model|Form", "", row["owner"]).lower()
     if not token or (not subject and token not in PurePosixPath(file).stem.lower()):
-        return False
+        if subject or reason not in ("omitted-input", "rejected-number"):
+            return False
+        if not any(PurePosixPath(c["file"]).stem.lower() + "test" == PurePosixPath(file).stem.lower()
+                   for c in row.get("consumers", [])):
+            return False
+    if reason == "rejected-number":
+        bound = row["value"]
+        if type(bound) not in (int, float) or not (detail < bound if row["rule"] == "min" else detail > bound):
+            return False
     if row["file"].split("/")[0] != file.split("/")[0] and "/" in row["file"] and "/" in file:
         if row["file"].split("/")[0] not in ("app", "src"):
             return False
@@ -804,7 +947,7 @@ class RuleIndex:
             if ext == ".php" and not test and key not in self._cache and (
                     "function" not in source or ("class" not in source and "trait" not in source)
                     or "[" not in source and "rules" not in source and "Request" not in source):
-                helper = "return" in source and any(k in source for k in ("required", "nullable", "max:", "min:"))
+                helper = "return" in source and any(k in source for k in ("required", "nullable", "max:", "min:", "::"))
                 if not helper and "config" not in file.split("/")[:-1] and not re.search(
                         r"\b(?:enum|const|interface|extends)\s", source):
                     continue
@@ -833,6 +976,7 @@ class RuleIndex:
         if self._last and self._last[0] == stamp:
             return dict(json.loads(self._last[1]), reused=reused)
         php.link()
+        consumers = _consumers(python)
         for file in sorted(list(python) + list(php)):
             rows = _python(python, file, gap, groups) if file in python else php_rules(php, file, _action, gap)
             for row in rows:
@@ -841,12 +985,21 @@ class RuleIndex:
                     break
                 row.update(_proof(files, file, row["line"]))
                 row["evidence"] = [_proof(files, ref, line) for ref, line in row.pop("references")]
+                if file in python:
+                    uses = consumers.get((file, row["owner"]), set())
+                    if row["layer"] == "form":
+                        owner = python[file]["classes"][row["owner"]]
+                        for fn in owner.body:
+                            if isinstance(fn, ast.FunctionDef) and fn.name == "clean_" + row["field"]:
+                                uses = uses | {(file, fn.lineno)}
+                    if uses:
+                        row["consumers"] = sorted(uses)
                 if "consumers" in row:
                     row["consumers"] = [_proof(files, f, n) for f, n in row["consumers"]]
                 key = (row["field"], row["rule"], row["value"])
                 refs = signals.get(key[:2] + (None,), []) if type(row["value"]) is list else signals.get(key, [])
                 candidates, decisions = {}, {}
-                if row["rule"] == "min_length":
+                if row["rule"] in ("min_length", "min", "max"):
                     refs = refs + signals.get(key[:2] + (None,), [])
                 for signal in refs[:128]:
                     f, n, _, _, reason, _ = signal
@@ -855,7 +1008,11 @@ class RuleIndex:
                         decisions[identity] = _matches(row, signal, python)
                     if decisions[identity]:
                         candidates[f, n] = dict(_proof(files, f, n), signal=reason)
-                priority = {"assertion": 0, "blank-field-error": 0, "duplicate-insert": 0,
+                        if reason in ("action-member", "input-member", "output-member"):
+                            candidates[f, n]["scenario"] = signal[-1][1]
+                        elif isinstance(signal[-1], dict):
+                            candidates[f, n]["scenario"] = signal[-1]
+                priority = {"field-rejection": 0, "api-readback": 0, "self-update": 1, "assertion": 0, "blank-field-error": 0, "duplicate-insert": 0,
                             "paired-input": 0, "omitted-input": 0, "parameter-example": 1,
                             "null-readback": 1, "member-example": 1, "short-input": 1}
                 row["test_candidates"] = sorted(candidates.values(),

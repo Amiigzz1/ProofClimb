@@ -2,6 +2,12 @@
 
 Start in the installed skill directory. Use a trusted local checkout with synthetic examples. Keep source paths, reports, generated values and browser evidence private.
 
+## Follow a delegated workflow
+
+Trace the concrete request, static action, injected service and model declarations separately. The PHP reader follows a bounded set of typed calls, read-only property bindings, static maps and literal ranges. Inspect exceptions to uniqueness and the actual route binding. Python can link sibling option modules, simple split helpers and subclass consumers. Method references and name matches are candidate links. Unsupported paths, overrides, runtime configuration or omitted values may change the result.
+
+For literal Pest requests and Python response assertions inspect the recorded request, status, input and expected outcome. Use [native verification and regression checks](rule-verification.md) to separate declaration evidence from execution and carry confirmed misses into a repeatable local evaluation.
+
 ## Find constraints before changing a workflow
 
 ~~~sh
