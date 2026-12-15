@@ -15,6 +15,7 @@ import { htmlReport } from './report.mjs'
 const dir = dirname(fileURLToPath(import.meta.url))
 const usage = [
   'Explore   map ROOT | tools ROOT | find ROOT LITERAL [--limit N] | impact ROOT FILE [--depth N]',
+  'Knowledge knowledge build ROOT STORE | knowledge search STORE QUERY | knowledge --help',
   'Connect   graph ROOT FILE [FIELD...] | runtime GRAPH_JSON EVENTS_JSON',
   'Survey    survey ROOT NEW_DIR FILE OBJECTIVE [FIELD...] | rules RUN [FIELD...]',
   'Mission   mission help | mission new ROOT NEW_DIR FILE OBJECTIVE [--ar] | mission resume ROOT [RUN]',
@@ -283,6 +284,16 @@ async function overview(root,dir,flag) {
 const [command, ...args] = process.argv.slice(2)
 try {
   if (!command || ['help', '--help', '-h'].includes(command)) console.log(usage)
+  else if (command === 'knowledge') {
+    const choices = process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']
+    const python = choices.find(exe => spawnSync(exe, ['-I', '-B', '-c', 'import sys; sys.exit(sys.version_info < (3,9))'],
+      { timeout: 10000, windowsHide: true }).status === 0)
+    need(python, 'Knowledge requires Python 3.9+')
+    const child = spawnSync(python, ['-I', '-B', join(dir, 'knowledge.py'), ...args],
+      { stdio: 'inherit', windowsHide: true })
+    if (child.error) throw child.error
+    process.exitCode = child.status ?? 2
+  }
   else if (command === 'lens') {
     const { lens } = await import('./lens.mjs')
     const result = lens(...args)

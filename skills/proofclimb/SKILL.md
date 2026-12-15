@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Infer workflows and test rules from code and data, trace behavior, test upgrades, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP, Node.js, React, ERP and CRM. افهم المشروع واختبر التعديل. Skip routine copy edits.
+description: Link code and documents with a local knowledge graph, infer workflows and test rules from code and data, trace behavior, test upgrades, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP, Node.js, React, ERP and CRM. افهم المشروع واختبر التعديل. Skip routine copy edits.
 license: MIT
 metadata:
   author: ProofClimb contributors
@@ -14,6 +14,8 @@ metadata:
 Explain behavior or deliver a change with reproducible evidence. Match the user's language. Preserve their existing work. A request to inspect, compare, design or plan grants no permission to edit that project. For a review, keep evidence outside it and return the observed behavior, unknowns and decisive next checks. Never start implementation from a progress question.
 
 ## First choose the path
+
+- **Project knowledge and cross-file evidence** — use the [knowledge graph](references/knowledge.md) to link typed entities, source locations, code, data, tests and time-bounded assertions. Start with `knowledge build ROOT STORE` outside the checkout. Review gaps and contradictions before using a result. Generate boundary cases and obtain independent expectations before testing.
 
 - **Focused fix** — use the experiment below. A single verified change can finish it.
 - **Architecture, data or shared rules** — read [relationship coverage](references/coverage.md) and the [extended workflow](references/playbook.md). Trace one record from creation through transitions and later events. Compare current ownership, ownership at creation and historical attribution across every affected reader, including jobs, exports and disconnected readers. Check the effects in both directions. Use [permissions](references/permissions.md) for roles or membership and [engineering](references/engineering.md) for interfaces, performance and state.

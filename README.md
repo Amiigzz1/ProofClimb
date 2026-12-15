@@ -6,6 +6,10 @@
 
 A reader switches library branches. Reminders should go to the new branch. The original receipt must stay with the old one. Two patches fix delivery. Only one preserves the receipt.
 
+## Trace a decision across sources
+
+Use the [local knowledge graph](skills/proofclimb/references/knowledge.md) to follow dependencies across code, tables and documents. Check who was responsible on a given date, inspect conflicting evidence and propose regression cases around a handoff. The offline explorer links each assertion to its source. Keep the generated index private.
+
 ## Try it offline
 
 Clone once with Git or [download the source](https://github.com/Amiigzz1/ProofClimb/archive/refs/heads/main.zip). Run the demo with Node.js 20 or newer. It needs no package install, model account or API key.
