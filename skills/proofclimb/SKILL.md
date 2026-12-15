@@ -1,6 +1,6 @@
 ---
 name: proofclimb
-description: Use when tracing code across PHP, Laravel or JS, generating contrasting tests, testing business rules or resuming approved changes. افهم المشروع واختبر التعديل. Skip routine copy edits.
+description: Trace behavior across code, test upgrades and business rules, or verify merged changes and resume approved work. Use for regression-sensitive changes including Laravel, PHP and JS. افهم المشروع واختبر التعديل. Skip routine copy edits.
 license: MIT
 metadata:
   author: ProofClimb contributors
@@ -26,6 +26,16 @@ Explain behavior or deliver a change with reproducible evidence. Match the user'
 - For Laravel, PHP and JS/TS use [bridge](references/bridge.md) to locate callers, HTTP verbs, paths and fields. Trace an actual request through the route, controller, service, persistence and response to the consumer. Verify uncertain paths manually. A matching path alone cannot prove a contract.
 - For multiple inputs use [contrast](references/contrast.md). List independently variable inputs and admissible values. Pick examples that separate competing rules, then keep one input fixed while varying another. Include the reverse direction and swap values that were equal in the example. Try a boundary in both modes, including an unaffected control. Before fixing one branch check the same rule in its sibling branches. If no tool is available, make a small table by hand.
 - Obtain expected results from an independent contract. Run the cases against the original before coding, then on the exact candidate. Track untested interactions separately. An example without an expected result remains open.
+
+## Preserve behavior across changes
+
+For existing state, interacting rules or combined edits, apply the relevant checks below. Use [continuity](references/continuity.md) to generate histories and check independent observations, or run equivalent native tests. In a constrained context carry these obligations into the implementation itself.
+
+1. **Read yesterday's data.** Trace each changed writer through storage to every reader. Use an actual old writer or a saved fixture from it. Exercise fresh creation, direct resume from that snapshot and rebuilding from the original log separately. Preserve wire formats, prior keys and comparison rules. Handle missing legacy fields without overwriting explicit false, empty or zero values. Check the old reader on new output if rollback is required.
+2. **Keep the exceptions.** Carry the entire discovery checklist into the edit, including unselected probes. Split it into requested changes, working behavior, exclusions and unresolved choices. A broad request does not cancel a narrow exception. Trace fast paths, fallbacks and batch paths. Preserve each unaffected reader's ordering, shape, identity and side effects. Fix the smallest deciding branch.
+3. **Follow time.** Compare the output and persisted effects at each transition, including a restart and a later reversal or correction. Separate current state, time of the event and time of reporting. Test histories that converge on the same final state but require different intermediate observations.
+4. **Try to falsify the repair.** Derive a plausible wrong fix and the smallest input that distinguishes it. Replay an identical operation, then change one payload field under the same key. Check rejected actions leave no partial changes. Omit, repeat or swap neighboring events and vary a boundary. Use the contract to judge each variation. Count an untested or surviving alternative explicitly.
+5. **Recheck the merge.** On the exact combined revision, rerun the original controls, all affected checks and at least one interaction spanning edits. Have a separate reviewer reproduce them from frozen inputs without seeing the author's results. Compare observations by step. A stale run, missing reviewer or disagreement leaves independent verification open. Report any narrower checks that succeeded. Never promote branch-only results to merged evidence.
 
 ## Run a focused experiment
 
@@ -55,6 +65,7 @@ Use each command after `node scripts/hc.mjs`. See the [extended workflow](refere
 | Goal | Command and guide |
 | --- | --- |
 | Trace a web contract or generate cases | [bridge ROOT](references/bridge.md), [contrast generate DOMAIN.json](references/contrast.md) |
+| Test old snapshots and merged behavior | [continuity plan POLICY.json and continuity check](references/continuity.md) |
 | Inspect callers or shared fields | [atlas](references/atlas.md), [lens](references/lens.md), [links](references/links.md) |
 | Define a contract and test it | [spec CONTRACT.json](references/spec.md), [preflight BEFORE.json](references/preflight.md), [witness MATRIX.json](references/witness.md) |
 | Follow dependencies and review prior decisions | [dispatch ROOT RUN](references/dispatch.md), [recall ROOT STORE CONTEXT QUERY](references/recall.md) |

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "files": ["meter.mjs"],
+  "checks": {
+    "used": "preserve",
+    "paused": "exception",
+    "balance": "change",
+    "after-reset": "joint"
+  },
+  "rollback": true,
+  "histories": [
+    {
+      "id": "carry",
+      "prefix": ["tick", "pause"],
+      "steps": ["tick", "resume", "bonus", "reset", "tick"],
+      "alternatives": { "bonus": ["zero"] }
+    }
+  ]
+}
