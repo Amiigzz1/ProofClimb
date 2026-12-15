@@ -47,6 +47,8 @@ Adjust imports relative to your driver. The first run produces `pilot.rulePin`. 
 
 For repeated actions, overlapping owners and deadlines, [check temporal obligations](temporal.md). Use the actual observed timeline for verdicts.
 
+For changes to eligibility, shared resources or action order, [probe finite input boundaries and interleavings](scenarios.md). Keep prior evidence for release checks.
+
 For sequences that need several active steps, use [guided search](journeys.md). Add a reviewed reference and optionally a target. Carry verified examples with `--examples`. Use `--keep` to preserve a pinned plan including one previous inference. A new search can take additional reference calls. Compare the cost and the new cases with a larger ordinary plan.
 
 ## Scope and limits

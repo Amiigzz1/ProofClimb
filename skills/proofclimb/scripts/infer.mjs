@@ -6,6 +6,7 @@ import { generate } from './continuity.mjs'
 import { branches } from './branches.mjs'
 import { schema } from './schema.mjs'
 import { discover } from './transitions.mjs'
+import { prepareScenarios, scenarios } from './scenarios.mjs'
 import { temporal, temporalLimits } from './temporal.mjs'
 import { proposals } from './probes.mjs'
 import { blend, journeys, limits, remembered } from './journeys.mjs'
@@ -52,7 +53,7 @@ function inspect(root,policy,parse) {
   return {revision:digest(files),files,entries,relations,warnings}
 }
 
-export function infer(root,input,{adapter,keep,search,temporal:time,examples=[]}={}) {
+export function infer(root,input,{adapter,keep,search,temporal:time,scenarios:config,examples=[]}={}) {
   const policy = structuredClone(input)
   need(policy?.version===2 && policy.explore,'Use a version 2 continuity policy')
   if (policy.explore.inferred) need(keep && !policy.explore.inferred.keep?.prior,
@@ -71,6 +72,7 @@ export function infer(root,input,{adapter,keep,search,temporal:time,examples=[]}
   } else need(!settings.extend,'Retain the prior extension with increased limits')
   if (search!==undefined) limits(search,adapter)
   if (time!==undefined) temporalLimits(time,adapter,settings.actions)
+  const scenarioOptions = config===undefined ? null : prepareScenarios(config,policy,adapter)
   const regressions = remembered(policy,examples,retained ? original : null)
   root = resolve(root)
   const source = inspect(root,policy,true)
@@ -83,22 +85,27 @@ export function infer(root,input,{adapter,keep,search,temporal:time,examples=[]}
     omitted += mixed.overflow
   }
   const timeline = time===undefined ? null : temporal(policy,pilot,adapter,time)
-  if (timeline) {
-    const merged = new Map()
+  function interleave(priority,extra) {
+    const unique = new Map()
     function add(item) {
       if (!item) return
       const key = digest([item.prefix,item.steps])
-      if (!merged.has(key)) merged.set(key,item)
+      if (!unique.has(key)) unique.set(key,item)
     }
-    regressions.forEach(add)
-    timeline.tests.filter(t=>t.rule==='milestone').forEach(add)
-    const timed = timeline.tests.filter(t=>t.rule!=='milestone')
-    for (let i=0;i<Math.max(tests.length,timed.length);i++) {
-      add(timed[i])
+    priority.forEach(add)
+    for (let i=0;i<Math.max(tests.length,extra.length);i++) {
+      add(extra[i])
       add(tests[i])
     }
-    tests = [...merged.values()].slice(0,192)
-    omitted += merged.size-tests.length
+    tests = [...unique.values()].slice(0,192)
+    omitted += unique.size-tests.length
+  }
+  if (timeline) interleave(regressions.concat(timeline.tests.filter(t=>t.rule==='milestone')),
+    timeline.tests.filter(t=>t.rule!=='milestone'))
+  const trial = scenarioOptions && scenarios(policy,source,pilot,scenarioOptions)
+  if (trial) {
+    interleave(tests.filter(t=>['regression','target','milestone'].includes(t.rule)),trial.tests)
+    omitted += trial.omitted
   }
   if (!tests.length && route?.goals.length) {
     const goals = new Set(route.goals)
@@ -116,6 +123,11 @@ export function infer(root,input,{adapter,keep,search,temporal:time,examples=[]}
   if (timeline) {
     const {tests:timed,hits,...summary} = timeline
     basis.temporal = {...summary,proposed:timed.length}
+  }
+  if (trial) {
+    const {tests:extra,...diagnostics} = trial
+    basis.scenarios = {...diagnostics,proposed:extra.length}
+    if (scenarioOptions.program) basis.scenarios.schedulePin = digest(scenarioOptions.program)
   }
   if (regressions.length) basis.regressionPins = examples.map(e=>e.pin)
   const scope = 'Hypotheses from selected source and optional synthetic transitions. Review guards, data links and outcomes independently.'
@@ -151,11 +163,18 @@ export function infer(root,input,{adapter,keep,search,temporal:time,examples=[]}
       }
     }
   }
+  // Count only actually selected complete actor orders, including already retained prefixes.
+  const orders = scenarioOptions?.program?.cases.map(({steps,actors,switches})=>{
+    const found = plan.paths.find(p=>p.lane==='fresh' && steps.every((t,i)=>p.steps[i]===t))
+    return {steps,actors,switches,selected:found?.id ?? null}
+  })
+  const scheduled = orders?.some(c=>c.selected)
   const reason = missing.length ? 'A required prior failure is outside the budget'
+    : orders && !scheduled ? 'No requested actor order fits the selected plan'
     : milestones?.some(t=>!t.selected) ? 'A temporal goal was not reached in the selected plan'
     : route?.targetRequested && !target ? 'No selected example reached the requested reference target' : null
-  return {...basis,decision:(selected || target || milestones?.length) && !reason ? 'proposed' : 'review',...(reason ? {reason} : {}),...(target ? {target} : {}),scope,policy,plan:plan.plan_sha256,
-    ...(milestones ? {milestones} : {}),selected,unselected:tests.length-selected,carriedPaths:plan.selection.carriedPaths ?? 0}
+  return {...basis,decision:(selected || scheduled || target || milestones?.length) && !reason ? 'proposed' : 'review',...(reason ? {reason} : {}),...(target ? {target} : {}),scope,policy,plan:plan.plan_sha256,
+    ...(milestones ? {milestones} : {}),...(orders ? {orders} : {}),selected,unselected:tests.length-selected,carriedPaths:plan.selection.carriedPaths ?? 0}
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
